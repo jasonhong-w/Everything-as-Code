@@ -113,6 +113,37 @@ General-purpose plugins can observe a run via a fixed set of hooks (`beforeRun`,
 and optional `--plugin-config` (`{ "<plugin.name>": {...} }` JSON string or file). Hooks receive a
 read-only context plus a shared `pluginState` object. See [docs/plugin-api.md](docs/plugin-api.md).
 
+#### Screenshot webhook plugin
+
+The bundled `screenshot-webhook` plugin takes a JPEG screenshot before every playwright step and
+pushes it to a WeCom group robot (`beforeStep` runs before `open`/`readText`/`count`/`perform`):
+
+```bash
+PIPELINE_WEBHOOK_KEY='<your-key>' \
+  node src/cli.js run examples/login.yaml --backend playwright --ai-review off \
+  --plugin ./src/plugins/screenshot-webhook.js --json
+```
+
+Set `PIPELINE_PLUGINS='./src/plugins/screenshot-webhook.js'` to enable it for every run. Failures are
+fail-open by default (redacted warnings on stderr only; `--json` stdout remains valid JSON); set
+`strict` in plugin config for fail-closed behavior (`PluginError`, exit code 40). Screenshots contain
+visible page content; keys, cookies, tokens, URL queries, and long base64 payloads are redacted from
+all captions and warnings. See [docs/webhook-notifications.md](docs/webhook-notifications.md).
+
+| Environment variable | Description |
+| --- | --- |
+| `PIPELINE_WEBHOOK_URL` / `WOA_LOGIN_WEBHOOK_URL` | Full HTTPS webhook URL with `key` (compatibility fallback) |
+| `PIPELINE_WEBHOOK_KEY` / `WOA_LOGIN_WEBHOOK_KEY` | Webhook key (compatibility fallback) |
+| `PIPELINE_WEBHOOK_INCLUDE_CAPTION` | Send a redacted caption before each image (`false`) |
+| `PIPELINE_WEBHOOK_MAX_RETRIES` | Retry count for 429/5xx/`45009`/network errors (`2`) |
+| `PIPELINE_WEBHOOK_RETRY_DELAY_MS` | Linear backoff base in ms (`1000`) |
+| `PIPELINE_WEBHOOK_TIMEOUT_MS` | Request timeout in ms (`10000`) |
+| `PIPELINE_WEBHOOK_MAX_IMAGE_BYTES` | Max raw JPEG bytes (`2097152`) |
+| `PIPELINE_WEBHOOK_FAIL_OPEN` | Allow through on notification failure (`true`) |
+| `PIPELINE_WEBHOOK_SKIP_INITIAL_BLANK` | Skip the initial blank/open screenshot (`false`) |
+| `PIPELINE_WEBHOOK_QUALITY` | JPEG quality (`70`) |
+| `PIPELINE_WEBHOOK_STRICT` | Inverse of `failOpen`; `1` enables fail-closed (`false`) |
+
 ## Validate / normalize a pipeline
 
 Read-only validation (no browser, no `artifacts/` writes) checks schema compilation,
@@ -135,14 +166,22 @@ gitignored `opencode.jsonc` is needed. The skill guides read-only inspection, in
 step selection, and a mandatory validation gate:
 
 ```bash
-node .opencode/skills/web-pipeline-author/scripts/inspect-ui.mjs <url>
+node .opencode/skills/web-pipeline-author/scripts/author-session.mjs open <url> --notify
 node .opencode/skills/web-pipeline-author/scripts/validate-pipeline.mjs <draft.yaml> [--human]
+node .opencode/skills/web-pipeline-author/scripts/author-session.mjs perform '<step-json>' --confirm-danger --notify
+node .opencode/skills/web-pipeline-author/scripts/author-session.mjs close
+node .opencode/skills/web-pipeline-author/scripts/inspect-ui.mjs <url>   # read-only fallback
 node src/cli.js run <yaml> --backend playwright --ai-review off   # optional trial run (side-effecting)
 ```
 
-The snapshot reports `E_AMBIGUOUS_TARGET` for elements that can't be uniquely identified, and the
-skill refuses to record such a step until the user explicitly disambiguates (matching the engine's
-`AmbiguousTargetError`). See `.opencode/skills/web-pipeline-author/SKILL.md` for the full workflow.
+`author-session.mjs` restores login state from a persistent Chromium profile and a small session
+metadata file (no credentials); `--notify` and `perform` push page screenshots to the configured
+WeCom robot (fail-open if unset). The snapshot reports `E_AMBIGUOUS_TARGET` for elements that can't
+be uniquely identified, and the skill refuses to record such a step until the user explicitly
+disambiguates (matching the engine's `AmbiguousTargetError`). See
+`.opencode/skills/web-pipeline-author/SKILL.md` for the two-form workflow (default-safe A =
+record only / end, B = *danger* really execute) and
+[docs/webhook-notifications.md](docs/webhook-notifications.md) for webhook setup.
 
 ## Backend strategy
 

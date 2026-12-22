@@ -48,3 +48,34 @@ All comparisons use `normalizeText` (trim + collapse whitespace). Copy
 
 Validation gate: `ok: true && errors.length === 0` after every append and before
 final save. Do not fabricate text or bypass a failing check.
+
+## Interactive forms & default-safe confirmation
+
+| Form | Tool / command | Protocol |
+| --- | --- | --- |
+| 1 — step selection | `question` (`header: "步骤 N"`) | Question text states `A 执行<具体动作+目标显示文字> / B 其他(请输入)`. A options have `label: "A 执行<动作>"`, description with `targetDescription`, `suggestedTextAnchor`, `needsInput`. The tool's auto-appended `Type your own answer` is B — do not create a custom free-input option. B/free text → describe the operation, map to whitelist action + legal target (prefer current snapshot elements), then return to Form 1 to confirm. No `question` tool → explicit `A / B 其他(请输入)` numbered form. Ask `needsInput` values before appending; copy `text` verbatim from `suggestedTextAnchor` |
+| 2 — danger confirmation | `question` (`header: "危险确认"`, `question: "当前是否真实点击执行？"`) | Options in order: `A 不点击，仅记录（结束录入）` (default safe), `B *危险* 点击并跳转到下一个界面`. Anything other than an exact B (including blank/vague answers) is A |
+
+- **A** ends authoring without calling `perform` → final validate → save
+  `examples/<slug>.yaml` → re-validate → `author-session.mjs close` → report
+  checksum, step count, path.
+- **B** calls
+  `node .opencode/skills/web-pipeline-author/scripts/author-session.mjs perform '<step-json>' --confirm-danger --notify`.
+  `perform` **requires `--confirm-danger`** (exit code 2 otherwise), refuses
+  ambiguous targets with `E_AMBIGUOUS_TARGET` (exit code 11), and pushes the
+  post-action screenshot automatically.
+- Multi-step advancement uses consecutive B; the final A records and ends.
+
+## Screenshots, webhook & redaction
+
+- Screenshots contain visible page content and are pushed to the WeCom group robot on page view /
+  interaction: `open <url> --notify`, `snapshot --notify`, `notify [caption]`, and `perform ... --notify`.
+- Credentials only from env (`PIPELINE_WEBHOOK_KEY` / `PIPELINE_WEBHOOK_URL`, compat
+  `WOA_LOGIN_WEBHOOK_KEY` / `WOA_LOGIN_WEBHOOK_URL`) or a config file outside the repo. Never echo,
+  log, or write keys, cookies, tokens, or credentials to stdout/stderr, drafts, or session metadata.
+- Session metadata (`<tmpdir>/action-pipeline-author-session.json`) stores only `userDataDir` and
+  `currentUrl`; `close` removes that file but keeps the persistent login profile.
+- Captions contain only step `seq`/`id`/`action` and a redacted target description. Query strings,
+  cookies, tokens, webhook keys, and long base64 payloads are redacted (`<REDACTED*>`).
+- No credentials configured → fail-open with a single redacted stderr warning, `screenshotSent: false`.
+  `--json` / stdout output must remain pure JSON; all warnings go to stderr.

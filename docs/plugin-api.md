@@ -97,6 +97,18 @@ const errors = await invokeHooks(plugins, 'beforeRun', ctx, { failOpen: false, l
 
 `importImpl` can be injected into `loadPlugins` for unit tests.
 
+## Bundled plugins
+
+| Spec | Hook | Description |
+| --- | --- | --- |
+| `./src/plugins/screenshot-webhook.js` | `beforeStep` | Captures a JPEG of the playwright page before each step and pushes it to a WeCom group robot |
+
+The screenshot plugin is fail-open by default (warnings only on stderr, `--json` stdout stays clean)
+and supports `strict` / `failOpen: false` for fail-closed behavior (`PluginError`, exit code `40`).
+Credentials come only from plugin options / an external config file / environment variables; all
+captions and warnings are redacted. See [docs/webhook-notifications.md](webhook-notifications.md)
+for the full configuration table, message formats, and retry policy.
+
 ## Errors and exit code
 
 Failures while loading, calling `setup`, or running a fail-closed hook raise `PluginError` with exit code `40`.

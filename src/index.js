@@ -70,3 +70,10 @@ export {
   snapshotUrl,
   ALLOWED_SNAPSHOT_SCHEMES,
 } from './snapshot.js';
+
+export {
+  WECOM_WEBHOOK_BASE,
+  resolveWebhookConfig,
+  createWeComNotifier,
+  NotifyError,
+} from './wecom.js';
