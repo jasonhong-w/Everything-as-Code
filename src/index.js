@@ -3,18 +3,21 @@
 export {
   compileYaml,
   compileFile,
+  normalizeParams,
+  resolveParams,
   stableStringify,
   planChecksum,
   assertPlanIntegrity,
 } from './compiler.js';
 
 export {
-  VERSION, TOP_KEYS, CONFIG_KEYS, STEP_KEYS, ACTIONS, ACTION_ALIASES,
+  VERSION, TOP_KEYS, CONFIG_KEYS, PARAM_TYPES, PARAM_DECL_KEYS, STEP_KEYS, ACTIONS, ACTION_ALIASES,
   NAV_ACTIONS, VALUE_ACTIONS, SELECT_ACTIONS, KEY_ACTIONS, NO_VALUE_ACTIONS,
   BACKENDS, AI_REVIEW_MODES, DEFAULT_CONFIG,
 } from './schema.js';
 
 export { runPipeline } from './engine.js';
+export { loadPlugins, invokeHooks, HOOK_NAMES } from './plugin.js';
 export { resolveLlmConfig, DEFAULT_BASE_URL, DEFAULT_LLM, stripJsoncComments } from './config.js';
 export { LlmVisionClient, parseReviewResponse, buildReviewPrompt, ReviewParseError } from './llm.js';
 export { aiReviewStep } from './review.js';
@@ -29,6 +32,7 @@ export {
   BackendUnavailableError,
   BackendFallbackError,
   DriverError,
+  PluginError,
   EXIT_CODES,
   errorToJSON,
 } from './errors.js';

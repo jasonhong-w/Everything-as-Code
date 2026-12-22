@@ -19,6 +19,7 @@ export const EXIT_CODES = Object.freeze({
   AI_REVIEW: 20,
   AI_REVIEW_CONFIG: 21,
   BACKEND: 30,
+  PLUGIN: 40,
 });
 
 /** 基类。子类通过静态 code 字段声明自己的退出码。 */
@@ -96,6 +97,46 @@ export class BackendUnavailableError extends PipelineError {
 /** 整体回退的说明性错误，退出码 30（通常作为事件记录，不直接抛出）。 */
 export class BackendFallbackError extends PipelineError {
   static code = EXIT_CODES.BACKEND;
+}
+
+const SENSITIVE_PATTERNS = [
+  /\b(?:cookie|set-cookie|authorization|token|secret|password|passwd|credential|webhook|api[-_]?key|access[-_]?key|signature)\s*[:=]\s*[^\s;,}]+/gi,
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
+  /[?&](?:key|token|secret|signature|sign|access_token|code)=[^\s&'"`<>]+/gi,
+  /\b[A-Za-z0-9+/]{24,}={0,2}\b/g,
+];
+
+/** 脱敏文本：移除凭据、Cookie、Webhook key、长 base64 片段与多行堆栈。 */
+export function sanitizePluginText(value) {
+  if (value === undefined || value === null) return undefined;
+  let text = String(value).split(/\r?\n/)[0];
+  for (const re of SENSITIVE_PATTERNS) text = text.replace(re, '[redacted]');
+  if (text.length > 300) text = `${text.slice(0, 300)}…`;
+  return text;
+}
+
+/** 从任意异常提取不含堆栈/凭据的简短原因。 */
+export function safeErrorReason(err) {
+  if (err instanceof Error) {
+    const name = err.name || 'Error';
+    const message = sanitizePluginText(err.message);
+    return message ? `${name}: ${message}` : name;
+  }
+  return sanitizePluginText(err);
+}
+
+/** 插件加载/执行错误，退出码 40。details 仅含脱敏后的 {plugin, hook, cause}。 */
+export class PluginError extends PipelineError {
+  static code = EXIT_CODES.PLUGIN;
+
+  constructor(message, details = {}) {
+    const d = details || {};
+    const safe = {};
+    if (d.plugin !== undefined) safe.plugin = sanitizePluginText(d.plugin);
+    if (d.hook !== undefined) safe.hook = sanitizePluginText(d.hook);
+    if (d.cause !== undefined) safe.cause = safeErrorReason(d.cause);
+    super(sanitizePluginText(message) ?? '插件错误', safe);
+  }
 }
 
 /** 从任意错误生成结构化对象。 */

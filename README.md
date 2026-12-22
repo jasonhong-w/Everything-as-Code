@@ -69,7 +69,49 @@ steps:
 
 Displayed-text anchors must match the target page's visible text exactly (after whitespace normalization).
 
+### Cross-step values & final URL
+
+Use `capture` to extract deduplicated IPv4 addresses from all elements matching `target` into a variable (`save`, optional `take: N`), then reference it in later `value` / `values[]` / `url` fields with `${name}` (comma-joined) or `${name[index]}` (0-based single element). `text` is never interpolated. Both success and failure results include `finalUrl` (the page URL read before closing the driver, or `null`), printed as `页面 URL: ...` in human output. See [docs/pipeline-schema.md](docs/pipeline-schema.md).
+
+### Input parameters (`params`)
+
+Declare pipeline inputs under top-level `params` (declarations only — runtime values never enter the plan or checksum):
+
+```yaml
+version: 1
+name: "Parameterized example"
+config: { backend: playwright, ai_review: off }
+params:
+  ips:
+    type: array
+    required: true
+    description: "Target hosts"
+steps:
+  - { id: open_page, action: open, url: "https://example.test/" }
+  - id: fill_ips
+    action: fill
+    target: { label: "Hosts" }
+    text: "Hosts"
+    value: "${ips}"
+```
+
+Reference declared names via `${ips}` or `${ips[0]}`. Priority (high → low): `capture.save` > `--param` > `--params-file` > `PIPELINE_PARAMS` > `params.<name>.default` > undefined (`DriverError` at runtime). `required: true` without a default fails before driver init (`CompileError`, exit 2). Repeated `--param ips=...` appends for `type: array`; `--param` values may contain `=` after the name. Plugins see resolved values in `ctx.vars` from `beforeRun` onwards (`ctx.vars` is read-only).
+
+```bash
+node src/cli.js run pipeline.yaml --backend playwright --ai-review off \
+  --param 'ips=10.0.0.1,10.0.0.2' --param 'ips=10.0.0.3'
+node src/cli.js run pipeline.yaml --params-file ./params.yaml    # JSON or YAML object mapping
+PIPELINE_PARAMS='{"ips":["10.0.0.1","10.0.0.2"]}' node src/cli.js run pipeline.yaml
+```
+
 Full schema: [docs/pipeline-schema.md](docs/pipeline-schema.md); architecture: [docs/design.md](docs/design.md).
+
+### Plugin extension
+
+General-purpose plugins can observe a run via a fixed set of hooks (`beforeRun`, `afterDriverInit`,
+`beforeStep`, `afterStep`, `onError`, `afterRun`) using `--plugin` (repeatable, or `PIPELINE_PLUGINS`)
+and optional `--plugin-config` (`{ "<plugin.name>": {...} }` JSON string or file). Hooks receive a
+read-only context plus a shared `pluginState` object. See [docs/plugin-api.md](docs/plugin-api.md).
 
 ## Validate / normalize a pipeline
 
@@ -141,6 +183,11 @@ Priority (high → low): CLI flags → environment variables → `opencode.jsonc
 | `--ai-review` | — | auto/on/off |
 | `--fail-open` | — | allow through when LLM fails |
 | `--backend` | — | auto/opencli/playwright |
+| `--plugin` | `PIPELINE_PLUGINS` | repeatable plugin path or package name |
+| `--plugin-config` | `PIPELINE_PLUGIN_CONFIG` | JSON string or file path with per-plugin options |
+| `--param` | — | repeatable `name=value` input parameter (values never enter checksum) |
+| `--params-file` | — | JSON/YAML file with `{ "<name>": <value> }` parameter mapping |
+| — | `PIPELINE_PARAMS` | JSON string or file path with parameter mapping |
 | `--json` | — | structured output |
 
 ## Exit codes
@@ -155,6 +202,7 @@ Priority (high → low): CLI flags → environment variables → `opencode.jsonc
 | 20 | AI review anomaly / call failure (fail-closed) |
 | 21 | AI review config error (no key and mode=on) |
 | 30 | backend unavailable / fallback |
+| 40 | plugin load / setup / hook error (PluginError) |
 
 ## Tests
 
@@ -162,6 +210,8 @@ Priority (high → low): CLI flags → environment variables → `opencode.jsonc
 npm test                  # unit tests (incl. integration tests with local fixtures)
 npm run test:integration  # integration tests only (real playwright + cached chromium)
 ```
+
+When scanning the repository for internal-network identifiers, exclude `node_modules/` to avoid unrelated keyword matches in dependencies.
 
 ## Known limitations
 

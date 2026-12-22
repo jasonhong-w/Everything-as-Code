@@ -14,9 +14,10 @@ import {
   stableStringify,
   planChecksum,
   assertPlanIntegrity,
+  findVarRefs,
 } from './compiler.js';
 import { normalizeText, TARGET_KEYS } from './locator.js';
-import { CONFIG_KEYS, STEP_KEYS } from './schema.js';
+import { CONFIG_KEYS, STEP_KEYS, VAR_NAME_RE, PARAM_DECL_KEYS } from './schema.js';
 import { errorToJSON, EXIT_CODES } from './errors.js';
 
 export const ALLOWED_URL_SCHEMES = Object.freeze(['file', 'http', 'https']);
@@ -33,6 +34,8 @@ export const VALIDATE_RULES = Object.freeze({
   E_URL_SCHEME: 'open step URL is missing a scheme or uses an unsupported scheme',
   E_EMPTY_STEPS: 'Pipeline has no steps',
   E_FIRST_STEP_NOT_OPEN: 'First step must be an open/navigation step',
+  E_UNDEFINED_VAR: 'A ${name} / ${name[index]} reference uses a variable not declared by params or capture.save',
+  E_PARAM_DECL: 'Invalid parameter declaration in params (name, type, required, default, description)',
   W_ROLE_NAME_TEXT_DIFFERS: 'role+name differs from step.text; anchor may read innerText instead',
   W_NTH_USED: 'Target uses nth; verify the match count on the live page',
   W_CSS_TARGET: 'Target uses a CSS selector instead of a semantic locator',
@@ -98,6 +101,8 @@ function compileErrorPath(details = {}) {
     return field ? `steps[${seq}].${field}` : `steps[${seq}]`;
   }
   if (field) {
+    if (typeof field === 'string' && field.startsWith('params.')) return field;
+    if (PARAM_DECL_KEYS.includes(field)) return `params.${field}`;
     if (CONFIG_KEYS.includes(field)) return `config.${field}`;
     if (STEP_KEYS.includes(field)) return `steps.${field}`;
     return field;
@@ -136,8 +141,49 @@ function compileDiagnostic(err, rule, { seq } = {}) {
   if (details.cause?.message) d.hint = details.cause.message;
   else if (details.expected !== undefined || details.actual !== undefined) {
     d.hint = `expected=${details.expected}, actual=${details.actual}`;
-  }
+  } else if (details.hint) d.hint = details.hint;
   return d;
+}
+
+/** 静态收集 step 的 url/value/values 中未定义的变量引用。 */
+function undefinedVarDiagnostics(step, stepPath, definedVars) {
+  const fields = [];
+  if (typeof step.url === 'string') fields.push(['url', step.url]);
+  if (typeof step.value === 'string') fields.push(['value', step.value]);
+  if (Array.isArray(step.values)) {
+    step.values.forEach((v, i) => {
+      if (typeof v === 'string') fields.push([`values[${i}]`, v]);
+    });
+  }
+  const diagnostics = [];
+  for (const [field, raw] of fields) {
+    let refs;
+    try {
+      refs = findVarRefs(raw, { stepId: step.id, seq: step.seq });
+    } catch (err) {
+      diagnostics.push(diagnostic('E_COMPILE', {
+        message: err.message,
+        path: `${stepPath}.${field}`,
+        stepId: step.id,
+        seq: step.seq,
+        field,
+      }));
+      continue;
+    }
+    for (const ref of refs) {
+      if (!definedVars.has(ref.name)) {
+        diagnostics.push(diagnostic('E_UNDEFINED_VAR', {
+          message: `未定义变量: ${ref.name} (step ${step.id})`,
+          path: `${stepPath}.${field}`,
+          stepId: step.id,
+          seq: step.seq,
+          field,
+          hint: '先由 params 声明或在 capture 步 save 定义变量，再在 value/values/url 中以 ${name} 引用',
+        }));
+      }
+    }
+  }
+  return diagnostics;
 }
 
 /** Human-readable report (shared by CLI and skill wrapper). */
@@ -183,12 +229,13 @@ function lintPlan(plan, { kind = 'yaml', checkIntegrity = false } = {}) {
     }
 
     try {
-      const { version, name, config, steps } = plan || {};
+      const { version, name, config, params, steps } = plan || {};
       // Compiled steps carry a derived `seq`; compileYaml only accepts YAML-level step keys.
       const yamlInput = {
         version,
         name,
         config,
+        ...(params !== undefined ? { params } : {}),
         steps: (Array.isArray(steps) ? steps : []).map(({ seq: _seq, ...rest }) => rest),
       };
       const canonical = compileYaml(stableStringify(yamlInput));
@@ -229,11 +276,14 @@ function lintPlan(plan, { kind = 'yaml', checkIntegrity = false } = {}) {
   }
 
   let interactiveCount = 0;
+  const definedVars = new Set(Object.keys(plan?.params ?? {}));
   for (const step of steps) {
     if (!step || typeof step !== 'object') continue;
     const seq = step.seq;
     const stepPath = typeof seq === 'number' ? `steps[${seq}]` : 'steps[]';
     const target = step.target && typeof step.target === 'object' ? step.target : {};
+
+    errors.push(...undefinedVarDiagnostics(step, stepPath, definedVars));
 
     if (!STEP_ID_STYLE.test(String(step.id ?? ''))) {
       warnings.push(diagnostic('W_STEP_ID_STYLE', {
@@ -265,6 +315,43 @@ function lintPlan(plan, { kind = 'yaml', checkIntegrity = false } = {}) {
     }
 
     interactiveCount += 1;
+
+    if (typeof step.text === 'string' && step.text.includes('${')) {
+      errors.push(diagnostic('E_COMPILE', {
+        message: `text 不允许变量插值 (${step.id})：text 是显示文字锚点`,
+        path: `${stepPath}.text`,
+        stepId: step.id,
+        seq,
+        field: 'text',
+        hint: '移除 text 中的 ${...}，插值仅支持 value/values/url',
+      }));
+    }
+
+    if (step.action === 'capture') {
+      if (typeof step.save !== 'string' || !VAR_NAME_RE.test(step.save)) {
+        errors.push(diagnostic('E_COMPILE', {
+          message: `capture 步 ${step.id} 的 save 必须是合法变量名`,
+          path: `${stepPath}.save`,
+          stepId: step.id,
+          seq,
+          field: 'save',
+          hint: '使用 ^[A-Za-z_][A-Za-z0-9_]*$ 格式的变量名',
+        }));
+      }
+      if ('take' in step && (!Number.isInteger(step.take) || step.take <= 0)) {
+        errors.push(diagnostic('E_COMPILE', {
+          message: `capture 步 ${step.id} 的 take 必须是正整数`,
+          path: `${stepPath}.take`,
+          stepId: step.id,
+          seq,
+          field: 'take',
+          hint: 'take 用于只保留前 N 个 IPv4',
+        }));
+      }
+      if (typeof step.save === 'string' && VAR_NAME_RE.test(step.save)) {
+        definedVars.add(step.save);
+      }
+    }
 
     for (const key of TARGET_STRING_KEYS) {
       if (key in target && !normalizeText(target[key])) {
@@ -375,8 +462,9 @@ export function validateYaml(yamlString, { source = null } = {}) {
   try {
     plan = compileYaml(yamlString, { source });
   } catch (err) {
-    const rule = isYamlSyntaxError(err, err?.details || {}) ? 'E_YAML' : 'E_COMPILE';
-    const seq = inferSeqFromYaml(yamlString, err?.details?.stepId);
+    const details = err?.details || {};
+    const rule = details.rule || (isYamlSyntaxError(err, details) ? 'E_YAML' : 'E_COMPILE');
+    const seq = inferSeqFromYaml(yamlString, details.stepId);
     return report('yaml', source, null, [compileDiagnostic(err, rule, { seq })], []);
   }
   return lintPlan(plan, { kind: 'yaml' });
@@ -384,7 +472,8 @@ export function validateYaml(yamlString, { source = null } = {}) {
 
 /** Validate an already-compiled plan object (checksum + normalization + lint). Never throws. */
 export function validatePlanObject(plan, { source = null } = {}) {
-  const withSource = plan && typeof plan === 'object' ? { ...plan, source: source ?? plan.source ?? null } : plan;
+  // plan.source 参与 checksum，必须保留编译时的取值，不能被校验文件路径覆盖。
+  const withSource = plan && typeof plan === 'object' ? { ...plan, source: plan.source ?? source ?? null } : plan;
   return lintPlan(withSource, { kind: 'plan', checkIntegrity: true });
 }
 

@@ -73,6 +73,38 @@ const READ_FORM_ANCHOR_CODE = String.raw`async (page, arg) => {
   return { value, matches_n };
 }`;
 
+/** capture: 读取 target 匹配到的所有元素的可见文本（忽略 nth）。 */
+const CAPTURE_TEXTS_CODE = String.raw`async (page, arg) => {
+  const opts = arg.exact !== undefined ? { exact: arg.exact } : {};
+  let locator;
+  if (arg.role) {
+    locator = page.getByRole(arg.role, arg.name !== undefined ? { ...opts, name: arg.name } : opts);
+  } else if (arg.label !== undefined) locator = page.getByLabel(arg.label, opts);
+  else if (arg.text !== undefined) locator = page.getByText(arg.text, opts);
+  else if (arg.placeholder !== undefined) locator = page.getByPlaceholder(arg.placeholder, opts);
+  else if (arg.testid !== undefined) locator = page.getByTestId(arg.testid);
+  else if (arg.css !== undefined) locator = page.locator(arg.css);
+  if (!locator) return { values: [] };
+  return { values: await locator.allInnerTexts() };
+}`;
+
+/** currentUrl: 读取 location.href。 */
+const CURRENT_URL_CODE = String.raw`async (page) => ({ url: location.href })`;
+
+/** 从 capture 的 run-code data 中提取文本数组。 */
+function parseCapturePayload(data) {
+  let payload = data;
+  if (payload && typeof payload === 'object' && 'result' in payload) {
+    payload = payload.result;
+  }
+  if (Array.isArray(payload)) return payload.map((v) => String(v ?? ''));
+  if (payload && typeof payload === 'object' && Array.isArray(payload.values)) {
+    return payload.values.map((v) => String(v ?? ''));
+  }
+  if (typeof payload === 'string') return [payload];
+  return [];
+}
+
 /** 从 get text / run-code 的 data 中统一提取 {value, matches_n}。 */
 function parseAnchorPayload(data) {
   let payload = data;
@@ -236,6 +268,23 @@ export class OpenCliDriver extends Driver {
       return null;
     }
     this.logger?.warn?.('[opencli] 信封缺少 matches_n，降级跳过唯一性检查');
+    return null;
+  }
+
+  /** 通过 run-code 读取所有匹配元素的 innerText 数组。 */
+  async capture(target) {
+    const t = normalizeTarget(target);
+    const { nth: _nth, ...arg } = t;
+    const data = await this._run(['run-code', CAPTURE_TEXTS_CODE, '--arg', JSON.stringify(arg)]);
+    return parseCapturePayload(data);
+  }
+
+  async currentUrl() {
+    const data = await this._run(['run-code', CURRENT_URL_CODE]);
+    let payload = data;
+    if (payload && typeof payload === 'object' && 'result' in payload) payload = payload.result;
+    if (payload && typeof payload === 'object' && typeof payload.url === 'string') return payload.url;
+    if (typeof payload === 'string') return payload;
     return null;
   }
 

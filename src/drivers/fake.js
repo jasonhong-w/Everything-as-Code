@@ -6,6 +6,7 @@
  * - actionLog: 传入数组则记录每次 open/动作
  * - failBackend: true 时 open/动作抛 BackendUnavailableError（模拟 opencli 不可用）
  * - reviewHook: 可选函数，screenshot 时调用（便于测试注入副作用）
+ * - captureResults: capture() 返回的文本数组（默认 []）
  */
 
 import { Driver } from './driver.js';
@@ -19,6 +20,7 @@ export class FakeDriver extends Driver {
     screenshotBuffer = Buffer.from('fake-screenshot'),
     failBackend = false,
     reviewHook = null,
+    captureResults = [],
     name = 'fake',
   } = {}) {
     super();
@@ -29,7 +31,9 @@ export class FakeDriver extends Driver {
     this.screenshotBuffer = screenshotBuffer;
     this.failBackend = failBackend;
     this.reviewHook = reviewHook;
+    this.captureResults = captureResults;
     this._textCalls = {};
+    this.lastUrl = '';
     this.closed = false;
   }
 
@@ -46,6 +50,7 @@ export class FakeDriver extends Driver {
 
   async open({ url } = {}) {
     if (this.failBackend) throw new BackendUnavailableError('fake: backend unavailable');
+    this.lastUrl = url ?? '';
     this.actionLog?.push({ action: 'open', url });
   }
 
@@ -68,6 +73,16 @@ export class FakeDriver extends Driver {
   async screenshot() {
     this.reviewHook?.();
     return this.screenshotBuffer;
+  }
+
+  async capture(target) {
+    if (this.failBackend) throw new BackendUnavailableError('fake: backend unavailable');
+    this.actionLog?.push({ action: 'capture', target });
+    return this.captureResults;
+  }
+
+  async currentUrl() {
+    return this.lastUrl;
   }
 
   async perform(step) {
