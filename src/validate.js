@@ -1,0 +1,426 @@
+/**
+ * Read-only validation / normalization core (pure, browser-free, side-effect-free).
+ *
+ * Stage A: compile via compiler.js (strict schema + checksum).
+ * Stage B: static lint of the normalized plan for issues that would otherwise
+ *          only surface at runtime (text-anchor conflicts, empty target
+ *          dimensions, unsafe URL schemes, normalization drift, ...).
+ */
+
+import { readFileSync } from 'node:fs';
+import YAML from 'yaml';
+import {
+  compileYaml,
+  stableStringify,
+  planChecksum,
+  assertPlanIntegrity,
+} from './compiler.js';
+import { normalizeText, TARGET_KEYS } from './locator.js';
+import { CONFIG_KEYS, STEP_KEYS } from './schema.js';
+import { errorToJSON, EXIT_CODES } from './errors.js';
+
+export const ALLOWED_URL_SCHEMES = Object.freeze(['file', 'http', 'https']);
+
+/** Every rule emitted by this module, with a short English description. */
+export const VALIDATE_RULES = Object.freeze({
+  E_COMPILE: 'Schema / compilation error reported by compileYaml',
+  E_YAML: 'YAML syntax error',
+  E_IO: 'File cannot be read or parsed as JSON',
+  E_CHECKSUM: 'Plan checksum does not match its contents',
+  E_PLAN_NORMALIZED: 'Plan is not normalized (extra keys, alias, seq or target drift)',
+  E_TEXT_ANCHOR_CONFLICT: 'step.text conflicts with the displayed-text anchor read by PlaywrightDriver.readText',
+  E_EMPTY_TARGET_DIMENSION: 'A string target dimension is empty or whitespace-only',
+  E_URL_SCHEME: 'open step URL is missing a scheme or uses an unsupported scheme',
+  E_EMPTY_STEPS: 'Pipeline has no steps',
+  E_FIRST_STEP_NOT_OPEN: 'First step must be an open/navigation step',
+  W_ROLE_NAME_TEXT_DIFFERS: 'role+name differs from step.text; anchor may read innerText instead',
+  W_NTH_USED: 'Target uses nth; verify the match count on the live page',
+  W_CSS_TARGET: 'Target uses a CSS selector instead of a semantic locator',
+  W_INEFFECTIVE_EXACT: 'target.exact has no effect without name/label/text/placeholder',
+  W_PRESS_TARGET_IGNORED: 'press ignores target/text at runtime (keyboard.press)',
+  W_STEP_ID_STYLE: 'Step id does not follow ASCII snake_case',
+  W_NO_INTERACTIVE_STEPS: 'Pipeline contains only navigation steps',
+});
+
+const TARGET_STRING_KEYS = Object.freeze(
+  TARGET_KEYS.filter((k) => !['exact', 'nth'].includes(k)),
+);
+const STEP_ID_STYLE = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+function diagnostic(rule, {
+  severity = 'error',
+  name = 'CompileError',
+  code = EXIT_CODES.COMPILE,
+  exitCode = code,
+  message,
+  path,
+  stepId,
+  seq,
+  field,
+  hint,
+} = {}) {
+  const d = {
+    rule,
+    severity,
+    name,
+    code,
+    exitCode,
+    message,
+    path,
+  };
+  if (stepId !== undefined) d.stepId = stepId;
+  if (seq !== undefined) d.seq = seq;
+  if (field !== undefined) d.field = field;
+  if (hint) d.hint = hint;
+  return d;
+}
+
+function report(kind, source, plan, errors, warnings) {
+  return {
+    ok: errors.length === 0,
+    kind,
+    source,
+    checksum: plan?.checksum ?? null,
+    steps: Array.isArray(plan?.steps) ? plan.steps.length : null,
+    errors,
+    warnings,
+  };
+}
+
+function isYamlSyntaxError(err, details) {
+  return details.cause?.name === 'YAMLParseError'
+    || /^YAML 解析失败/.test(String(err?.message ?? ''));
+}
+
+function compileErrorPath(details = {}) {
+  const { field, seq } = details;
+  if (typeof seq === 'number') {
+    return field ? `steps[${seq}].${field}` : `steps[${seq}]`;
+  }
+  if (field) {
+    if (CONFIG_KEYS.includes(field)) return `config.${field}`;
+    if (STEP_KEYS.includes(field)) return `steps.${field}`;
+    return field;
+  }
+  return 'root';
+}
+
+function inferSeqFromYaml(yamlString, stepId) {
+  if (!stepId) return undefined;
+  try {
+    const doc = YAML.parse(String(yamlString));
+    if (doc && Array.isArray(doc.steps)) {
+      const idx = doc.steps.findIndex((s) => s && typeof s === 'object' && s.id === stepId);
+      if (idx >= 0) return idx;
+    }
+  } catch {
+    // YAML already failed to parse; no step index can be inferred.
+  }
+  return undefined;
+}
+
+function compileDiagnostic(err, rule, { seq } = {}) {
+  const info = errorToJSON(err);
+  const details = err?.details || {};
+  const effectiveDetails = { ...details, seq: details.seq ?? seq };
+  const d = diagnostic(rule, {
+    name: info.name || 'CompileError',
+    code: info.code ?? EXIT_CODES.COMPILE,
+    exitCode: info.code ?? EXIT_CODES.COMPILE,
+    message: info.message,
+    path: compileErrorPath(effectiveDetails),
+    stepId: details.stepId,
+    seq: effectiveDetails.seq,
+    field: details.field,
+  });
+  if (details.cause?.message) d.hint = details.cause.message;
+  else if (details.expected !== undefined || details.actual !== undefined) {
+    d.hint = `expected=${details.expected}, actual=${details.actual}`;
+  }
+  return d;
+}
+
+/** Human-readable report (shared by CLI and skill wrapper). */
+export function formatReport(rep) {
+  const lines = [];
+  const kind = rep?.kind ?? 'yaml';
+  const meta = [
+    rep?.source ? `source=${rep.source}` : null,
+    rep?.checksum ? `checksum=${rep.checksum}` : null,
+    rep?.steps !== null && rep?.steps !== undefined ? `steps=${rep.steps}` : null,
+  ].filter(Boolean).join(' ');
+  const head = rep?.ok ? '✅ 规范化检查通过' : '❌ 规范化检查失败';
+  lines.push([head, `(${kind})`, meta].filter(Boolean).join(' '));
+  for (const d of rep?.errors ?? []) {
+    lines.push(`错误 [${d.rule}] ${d.path}: ${d.message}`);
+    if (d.hint) lines.push(`  提示: ${d.hint}`);
+  }
+  for (const d of rep?.warnings ?? []) {
+    lines.push(`警告 [${d.rule}] ${d.path}: ${d.message}`);
+    if (d.hint) lines.push(`  提示: ${d.hint}`);
+  }
+  return lines.join('\n');
+}
+
+function lintPlan(plan, { kind = 'yaml', checkIntegrity = false } = {}) {
+  const errors = [];
+  const warnings = [];
+
+  if (checkIntegrity) {
+    try {
+      assertPlanIntegrity(plan);
+    } catch (err) {
+      const info = errorToJSON(err);
+      errors.push(diagnostic('E_CHECKSUM', {
+        name: info.name,
+        code: EXIT_CODES.COMPILE,
+        message: info.message,
+        path: 'checksum',
+        hint: `expected=${err?.details?.expected ?? planChecksum(plan)}, actual=${err?.details?.actual ?? plan?.checksum}`,
+      }));
+      // Do not also report normalization drift caused by the same tampering.
+      return report(kind, plan?.source ?? null, plan, errors, warnings);
+    }
+
+    try {
+      const { version, name, config, steps } = plan || {};
+      // Compiled steps carry a derived `seq`; compileYaml only accepts YAML-level step keys.
+      const yamlInput = {
+        version,
+        name,
+        config,
+        steps: (Array.isArray(steps) ? steps : []).map(({ seq: _seq, ...rest }) => rest),
+      };
+      const canonical = compileYaml(stableStringify(yamlInput));
+      const { checksum: _c1, source: _s1, ...canonicalRest } = canonical;
+      const { checksum: _c2, source: _s2, ...actualRest } = plan;
+      if (stableStringify(canonicalRest) !== stableStringify(actualRest)) {
+        errors.push(diagnostic('E_PLAN_NORMALIZED', {
+          message: 'plan 未归一化（存在多余字段、未归一化别名/seq 或字段含义漂移）',
+          path: 'root',
+          hint: '请用 compileYaml 重新生成 plan，不要手工改写字段',
+        }));
+      }
+    } catch (err) {
+      errors.push(diagnostic('E_PLAN_NORMALIZED', {
+        message: 'plan 无法按规范重新编译',
+        path: 'root',
+        hint: err?.message,
+      }));
+    }
+  }
+
+  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+  if (steps.length === 0) {
+    errors.push(diagnostic('E_EMPTY_STEPS', {
+      message: 'steps 不能为空',
+      path: 'steps',
+      hint: '至少需要一个 open 步骤与一个交互步骤',
+    }));
+  } else if (steps[0]?.action !== 'open') {
+    errors.push(diagnostic('E_FIRST_STEP_NOT_OPEN', {
+      message: '第一步必须是 open 导航步骤',
+      path: 'steps[0].action',
+      stepId: steps[0]?.id,
+      seq: 0,
+      field: 'action',
+      hint: '在交互前先打开目标页面',
+    }));
+  }
+
+  let interactiveCount = 0;
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    const seq = step.seq;
+    const stepPath = typeof seq === 'number' ? `steps[${seq}]` : 'steps[]';
+    const target = step.target && typeof step.target === 'object' ? step.target : {};
+
+    if (!STEP_ID_STYLE.test(String(step.id ?? ''))) {
+      warnings.push(diagnostic('W_STEP_ID_STYLE', {
+        severity: 'warning',
+        code: EXIT_CODES.OK,
+        exitCode: EXIT_CODES.OK,
+        message: `step id 建议使用 ASCII snake_case: ${step.id}`,
+        path: `${stepPath}.id`,
+        stepId: step.id,
+        seq,
+        field: 'id',
+      }));
+    }
+
+    if (step.action === 'open') {
+      const url = String(step.url ?? '');
+      const m = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/s.exec(url);
+      if (!m || !ALLOWED_URL_SCHEMES.includes(m[1].toLowerCase()) || !/^\/\/./.test(m[2])) {
+        errors.push(diagnostic('E_URL_SCHEME', {
+          message: `open 步骤 url 缺少合法 scheme: ${url}`,
+          path: `${stepPath}.url`,
+          stepId: step.id,
+          seq,
+          field: 'url',
+          hint: `仅允许 ${ALLOWED_URL_SCHEMES.join(' / ')} scheme（例如 file:///path/to/site.html）`,
+        }));
+      }
+      continue;
+    }
+
+    interactiveCount += 1;
+
+    for (const key of TARGET_STRING_KEYS) {
+      if (key in target && !normalizeText(target[key])) {
+        errors.push(diagnostic('E_EMPTY_TARGET_DIMENSION', {
+          message: `target.${key} 不能为空白字符串`,
+          path: `${stepPath}.target.${key}`,
+          stepId: step.id,
+          seq,
+          field: key,
+          hint: '删除该维度或提供非空文字',
+        }));
+      }
+    }
+
+    // Exact mirror of PlaywrightDriver.readText(target).
+    let expectedAnchor = null;
+    if (target.label !== undefined) expectedAnchor = normalizeText(target.label);
+    else if (target.placeholder !== undefined) expectedAnchor = normalizeText(target.placeholder);
+    if (expectedAnchor !== null && step.text !== expectedAnchor) {
+      errors.push(diagnostic('E_TEXT_ANCHOR_CONFLICT', {
+        message: `显示文字锚点冲突: text="${step.text}"，readText 将读到 "${expectedAnchor}"`,
+        path: `${stepPath}.text`,
+        stepId: step.id,
+        seq,
+        field: 'text',
+        hint: `将 text 改为 "${expectedAnchor}"（必须与页面显示文字一致，不得伪造）`,
+      }));
+    } else if (expectedAnchor === null && target.role && target.name !== undefined
+      && normalizeText(target.name) !== step.text) {
+      warnings.push(diagnostic('W_ROLE_NAME_TEXT_DIFFERS', {
+        severity: 'warning',
+        code: EXIT_CODES.OK,
+        exitCode: EXIT_CODES.OK,
+        message: `role+name="${target.name}" 与 text="${step.text}" 不同，readText 读取的是 innerText`,
+        path: `${stepPath}.text`,
+        stepId: step.id,
+        seq,
+        field: 'text',
+        hint: '确认页面 innerText 与 text 一致',
+      }));
+    }
+
+    if (target.nth !== undefined) {
+      warnings.push(diagnostic('W_NTH_USED', {
+        severity: 'warning',
+        code: EXIT_CODES.OK,
+        exitCode: EXIT_CODES.OK,
+        message: '使用 nth 定位歧义元素，页面结构变化可能导致错位',
+        path: `${stepPath}.target.nth`,
+        stepId: step.id,
+        seq,
+        field: 'nth',
+      }));
+    }
+    if (target.css !== undefined) {
+      warnings.push(diagnostic('W_CSS_TARGET', {
+        severity: 'warning',
+        code: EXIT_CODES.OK,
+        exitCode: EXIT_CODES.OK,
+        message: '使用 CSS 选择器，建议优先使用语义定位器',
+        path: `${stepPath}.target.css`,
+        stepId: step.id,
+        seq,
+        field: 'css',
+      }));
+    }
+    if ('exact' in target && !['name', 'label', 'text', 'placeholder'].some((k) => k in target)) {
+      warnings.push(diagnostic('W_INEFFECTIVE_EXACT', {
+        severity: 'warning',
+        code: EXIT_CODES.OK,
+        exitCode: EXIT_CODES.OK,
+        message: 'target.exact 在无 name/label/text/placeholder 时不起作用',
+        path: `${stepPath}.target.exact`,
+        stepId: step.id,
+        seq,
+        field: 'exact',
+      }));
+    }
+    if (step.action === 'press') {
+      warnings.push(diagnostic('W_PRESS_TARGET_IGNORED', {
+        severity: 'warning',
+        code: EXIT_CODES.OK,
+        exitCode: EXIT_CODES.OK,
+        message: 'press 使用 keyboard.press，执行时忽略 target 与 text',
+        path: stepPath,
+        stepId: step.id,
+        seq,
+      }));
+    }
+  }
+
+  if (interactiveCount === 0) {
+    warnings.push(diagnostic('W_NO_INTERACTIVE_STEPS', {
+      severity: 'warning',
+      code: EXIT_CODES.OK,
+      exitCode: EXIT_CODES.OK,
+      message: '流水线没有交互步骤',
+      path: 'steps',
+    }));
+  }
+
+  return report(kind, plan?.source ?? null, plan, errors, warnings);
+}
+
+/** Validate a YAML string. Never throws. */
+export function validateYaml(yamlString, { source = null } = {}) {
+  let plan;
+  try {
+    plan = compileYaml(yamlString, { source });
+  } catch (err) {
+    const rule = isYamlSyntaxError(err, err?.details || {}) ? 'E_YAML' : 'E_COMPILE';
+    const seq = inferSeqFromYaml(yamlString, err?.details?.stepId);
+    return report('yaml', source, null, [compileDiagnostic(err, rule, { seq })], []);
+  }
+  return lintPlan(plan, { kind: 'yaml' });
+}
+
+/** Validate an already-compiled plan object (checksum + normalization + lint). Never throws. */
+export function validatePlanObject(plan, { source = null } = {}) {
+  const withSource = plan && typeof plan === 'object' ? { ...plan, source: source ?? plan.source ?? null } : plan;
+  return lintPlan(withSource, { kind: 'plan', checkIntegrity: true });
+}
+
+/** Validate a file (.json -> plan, otherwise YAML). IO errors become E_IO diagnostics. */
+export function validateFile(filePath) {
+  let text;
+  try {
+    text = readFileSync(filePath, 'utf8');
+  } catch (err) {
+    const info = errorToJSON(err);
+    return report('yaml', filePath, null, [diagnostic('E_IO', {
+      name: info.name || 'Error',
+      code: EXIT_CODES.UNKNOWN,
+      exitCode: EXIT_CODES.UNKNOWN,
+      message: `无法读取文件: ${filePath}`,
+      path: filePath,
+      hint: err?.message,
+    })], []);
+  }
+
+  if (String(filePath).endsWith('.json')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err) {
+      const info = errorToJSON(err);
+      return report('plan', filePath, null, [diagnostic('E_IO', {
+        name: info.name || 'SyntaxError',
+        code: EXIT_CODES.UNKNOWN,
+        exitCode: EXIT_CODES.UNKNOWN,
+        message: `无效 JSON: ${filePath}`,
+        path: filePath,
+        hint: err?.message,
+      })], []);
+    }
+    return validatePlanObject(parsed, { source: filePath });
+  }
+  return validateYaml(text, { source: filePath });
+}

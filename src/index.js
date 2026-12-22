@@ -51,3 +51,18 @@ export {
   TARGET_KEYS,
   DIMENSION_KEYS,
 } from './locator.js';
+
+export {
+  VALIDATE_RULES,
+  validateYaml,
+  validatePlanObject,
+  validateFile,
+  formatReport,
+} from './validate.js';
+
+export {
+  collectInteractiveElements,
+  buildSnapshot,
+  snapshotUrl,
+  ALLOWED_SNAPSHOT_SCHEMES,
+} from './snapshot.js';

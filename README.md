@@ -71,6 +71,37 @@ Displayed-text anchors must match the target page's visible text exactly (after 
 
 Full schema: [docs/pipeline-schema.md](docs/pipeline-schema.md); architecture: [docs/design.md](docs/design.md).
 
+## Validate / normalize a pipeline
+
+Read-only validation (no browser, no `artifacts/` writes) checks schema compilation,
+plan checksum/normalization, text-anchor conflicts, target dimensions, and URL schemes:
+
+```bash
+node src/cli.js validate examples/login.yaml --json
+npm run validate -- examples/login.yaml
+node src/cli.js validate artifacts/login.plan.json   # checksum + normalization
+npm run snapshot -- file:///path/to/site.html --out snapshot.json
+```
+
+The report contains `ok`, `kind`, `source`, `checksum`, `steps`, `errors`, `warnings`.
+Exit codes: `0` clean, `2` compile/validation errors, `1` unreadable file or invalid JSON.
+
+## Authoring with the OpenCode skill (`web-pipeline-author`)
+
+OpenCode V2 auto-discovers project-level skills from `.opencode/skills/`, so no edit to
+gitignored `opencode.jsonc` is needed. The skill guides read-only inspection, interactive
+step selection, and a mandatory validation gate:
+
+```bash
+node .opencode/skills/web-pipeline-author/scripts/inspect-ui.mjs <url>
+node .opencode/skills/web-pipeline-author/scripts/validate-pipeline.mjs <draft.yaml> [--human]
+node src/cli.js run <yaml> --backend playwright --ai-review off   # optional trial run (side-effecting)
+```
+
+The snapshot reports `E_AMBIGUOUS_TARGET` for elements that can't be uniquely identified, and the
+skill refuses to record such a step until the user explicitly disambiguates (matching the engine's
+`AmbiguousTargetError`). See `.opencode/skills/web-pipeline-author/SKILL.md` for the full workflow.
+
 ## Backend strategy
 
 - `backend: auto` (default): probe with `opencli doctor` first. If available, opencli runs the whole pipeline; if unavailable (or an unrecoverable backend error occurs mid-run), **fall back as a whole** to a fresh playwright run from the beginning, and record the reason in the result's `fallback` field.
@@ -135,6 +166,7 @@ npm run test:integration  # integration tests only (real playwright + cached chr
 ## Known limitations
 
 - Drag actions are ignored for now.
+- Read-only snapshots do not wait for SPA hydration or async content; wait for the page to settle before re-snapshotting.
 - opencli requires real Chrome + the Browser Bridge extension + a daemon; probing fails in headless environments and falls back.
 - opencli v2.1.0 contract: semantic selectors are only `role=`/`label=`/`text=`; `placeholder`/`testid` use flags, the key command is `keys`; uniqueness reuses `matches_n` from `get text` / `run-code` envelopes, returning `null` and degrading when missing.
 - Real-gateway vision and opencli end-to-end need CI / manual environment verification (see "unverified items" in docs/design.md).

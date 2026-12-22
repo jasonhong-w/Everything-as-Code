@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
  * CLI: pipeline compile <yaml> | pipeline run <yaml|plan.json>
+ *      pipeline validate <yaml|plan.json> | pipeline snapshot <url>
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { compileYaml, compileFile, assertPlanIntegrity } from './compiler.js';
+import { validateFile, formatReport } from './validate.js';
+import { snapshotUrl } from './snapshot.js';
 import { resolveLlmConfig } from './config.js';
 import { LlmVisionClient } from './llm.js';
 import { runPipeline } from './engine.js';
@@ -142,6 +145,29 @@ async function cmdRun(positionals, flags) {
   return result.ok ? EXIT_CODES.OK : (result.exitCode ?? EXIT_CODES.UNKNOWN);
 }
 
+async function cmdValidate(positionals, flags) {
+  const filePath = positionals[0];
+  if (!filePath) throw new CompileError('用法: pipeline validate <yaml|plan.json> [--json]');
+  const rep = validateFile(filePath);
+  if (flags.json) console.log(JSON.stringify(rep, null, 2));
+  else console.log(formatReport(rep));
+  return Math.max(...rep.errors.map((d) => d.exitCode), 0);
+}
+
+async function cmdSnapshot(positionals, flags) {
+  const url = positionals[0];
+  if (!url) throw new CompileError('用法: pipeline snapshot <url> [--out file.json]');
+  const snap = await snapshotUrl(url);
+  const text = `${JSON.stringify(snap, null, 2)}\n`;
+  if (flags.out) {
+    writeFileSync(flags.out, text, 'utf8');
+    console.log(`已快照: ${flags.out}`);
+  } else {
+    console.log(text.trimEnd());
+  }
+  return EXIT_CODES.OK;
+}
+
 /** 返回一个退出码，不直接 process.exit，便于测试。 */
 export async function main(argv = process.argv.slice(2)) {
   const { positionals, flags } = parseArgs(argv);
@@ -149,7 +175,9 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     if (command === 'compile') return await cmdCompile(positionals, flags);
     if (command === 'run') return await cmdRun(positionals, flags);
-    throw new CompileError(`未知命令: ${command ?? '(空)'}（可用: compile, run）`);
+    if (command === 'validate') return await cmdValidate(positionals, flags);
+    if (command === 'snapshot') return await cmdSnapshot(positionals, flags);
+    throw new CompileError(`未知命令: ${command ?? '(空)'}（可用: compile, run, validate, snapshot）`);
   } catch (err) {
     const info = errorToJSON(err);
     console.error(`错误 [${info.name}/${info.code}]: ${info.message}`);
