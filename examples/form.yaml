@@ -1,0 +1,33 @@
+version: 1
+name: "表单交互示例"
+config:
+  backend: playwright
+  ai_review: off
+  fail_open: false
+  session: pipeline
+steps:
+  - id: open_page
+    action: open
+    url: "file:///data_ssd/everything-as-code/test/fixtures/site.html"
+
+  - id: choose_role
+    action: select
+    target: { label: "角色" }
+    text: "角色"
+    values: ["admin"]
+
+  - id: agree_terms
+    action: check
+    target: { label: "同意协议" }
+    text: "同意协议"
+
+  - id: type_note
+    action: type
+    target: { placeholder: "备注" }
+    text: "备注"
+    value: "自动化输入"
+
+  - id: submit_form
+    action: click
+    target: { role: button, name: "提交", exact: true }
+    text: "提交"

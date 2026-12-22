@@ -1,0 +1,28 @@
+version: 1
+name: "登录示例"
+config:
+  backend: auto            # auto | opencli | playwright
+  ai_review: auto          # auto | on | off（仅 playwright 路径生效）
+  fail_open: false
+  session: pipeline        # opencli --session 名
+steps:
+  - id: open_page
+    action: open
+    url: "file:///data_ssd/everything-as-code/test/fixtures/site.html"
+
+  - id: fill_email
+    action: fill
+    target: { label: "邮箱" }
+    text: "邮箱"            # 显示文字锚点：关联 label 文字
+    value: "user@example.com"
+
+  - id: fill_password
+    action: fill
+    target: { label: "密码" }
+    text: "密码"
+    value: "s3cret"
+
+  - id: click_login
+    action: click
+    target: { role: button, name: "登录", exact: true }
+    text: "登录"            # 显示文字锚点：按钮 innerText

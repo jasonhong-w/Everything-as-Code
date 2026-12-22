@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh">
+<head><meta charset="utf-8"><title>测试站点</title></head>
+<body>
+  <h1>测试站点</h1>
+  <form onsubmit="return false">
+    <div><label for="email">邮箱</label><input id="email" type="email"></div>
+    <div><label for="pwd">密码</label><input id="pwd" type="password"></div>
+    <div>
+      <label for="role">角色</label>
+      <select id="role">
+        <option value="user">普通用户</option>
+        <option value="admin">管理员</option>
+      </select>
+    </div>
+    <div><label for="agree">同意协议</label><input id="agree" type="checkbox"></div>
+    <div><input id="note" placeholder="备注"></div>
+    <button type="button" id="submit">提交</button>
+    <button type="button" id="login">登录</button>
+  </form>
+  <div id="result"></div>
+  <script>
+    document.getElementById('login').addEventListener('click', function () {
+      document.getElementById('result').textContent = '登录成功';
+    });
+    document.getElementById('submit').addEventListener('click', function () {
+      document.getElementById('result').textContent = '提交成功';
+    });
+  </script>
+</body>
+</html>

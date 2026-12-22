@@ -1,0 +1,23 @@
+{
+  "name": "action-pipeline",
+  "version": "1.0.0",
+  "description": "把 Web/GUI 操作用 YAML 表示为稳定无歧义的流水线，playwright 语义定位 + opencli 优先/回退 + AI 截图复核",
+  "type": "module",
+  "bin": {
+    "pipeline": "src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:integration": "node --test test/integration.test.js",
+    "compile": "node src/cli.js compile",
+    "run": "node src/cli.js run"
+  },
+  "dependencies": {
+    "playwright": "1.61.1",
+    "yaml": "^2"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
