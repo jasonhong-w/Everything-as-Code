@@ -17,6 +17,22 @@ const URL_QUIET_SAMPLES = 2;
 const NETWORKIDLE_CAP_MS = 1500;
 const ACTION_SETTLE_MS = 400;
 
+/** 服务端可选导航白名单；未设置环境变量时保持原 CLI 行为。 */
+export function isServerNavigationAllowed(rawUrl, env = process.env) {
+  const configured = String(env.PIPELINE_ALLOWED_URL_SUFFIXES ?? '').trim();
+  if (!configured) return true;
+  const suffixes = configured.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  try {
+    const url = new URL(rawUrl);
+    if (!['http:', 'https:'].includes(url.protocol)) return false;
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    return suffixes.some((suffix) => suffix === '*'
+      || (suffix.startsWith('.') && (host === suffix.slice(1) || host.endsWith(suffix))));
+  } catch {
+    return false;
+  }
+}
+
 export class PlaywrightDriver extends Driver {
   constructor({ browser, page, launchOptions, waitTimeout } = {}) {
     super();
@@ -65,6 +81,16 @@ export class PlaywrightDriver extends Driver {
     const { chromium } = await import('playwright');
     if (!this.browser) this.browser = await chromium.launch(this.launchOptions);
     if (!this.context) this.context = await this.browser.newContext();
+    if (process.env.PIPELINE_ALLOWED_URL_SUFFIXES && typeof this.context.route === 'function') {
+      // route 在发起网络请求前生效，覆盖初始导航、iframe 与重定向；普通静态资源不受限制。
+      await this.context.route('**/*', (route) => {
+        const request = route.request();
+        if (request.isNavigationRequest() && !isServerNavigationAllowed(request.url())) {
+          return route.abort('accessdenied');
+        }
+        return route.continue();
+      });
+    }
     if (!this.page) this.page = await this.context.newPage();
     this._attachRequestTracking();
   }
