@@ -12,7 +12,10 @@
     "compile": "node src/cli.js compile",
     "run": "node src/cli.js run",
     "validate": "node src/cli.js validate",
-    "snapshot": "node src/cli.js snapshot"
+    "snapshot": "node src/cli.js snapshot",
+    "prepare": "sh scripts/install-hooks.sh",
+    "secrets:install-hook": "sh scripts/install-hooks.sh",
+    "secrets:check": "node scripts/check-staged-secrets.mjs --all"
   },
   "dependencies": {
     "playwright": "1.61.1",

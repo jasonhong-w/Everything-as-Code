@@ -1,0 +1,9 @@
+# Secret-scanning controls require review by the repository owner.
+/.gitleaks.toml @jasonhong-w
+/.github/workflows/gitleaks.yml @jasonhong-w
+/.github/CODEOWNERS @jasonhong-w
+/.githooks/pre-commit @jasonhong-w
+/scripts/check-staged-secrets.mjs @jasonhong-w
+/scripts/check-commit-identities.mjs @jasonhong-w
+/scripts/install-hooks.sh @jasonhong-w
+/docs/secret-scanning.md @jasonhong-w

@@ -1,0 +1,57 @@
+#!/bin/sh
+# Pre-commit secret gate: gitleaks when available, zero-dependency fallback otherwise.
+# All diagnostics go to stderr and are redacted; no skip environment variable is honored.
+set -u
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+  printf 'secret-scan: cannot locate repository root\n' >&2
+  exit 2
+}
+cd "$root" || exit 2
+
+config="$root/.gitleaks.toml"
+scanner="$root/scripts/check-staged-secrets.mjs"
+bin=${GITLEAKS_BIN:-gitleaks}
+
+fallback() {
+  if [ ! -f "$scanner" ]; then
+    printf 'secret-scan: gitleaks unavailable and fallback scanner is missing\n' >&2
+    exit 2
+  fi
+  node "$scanner" --config "$config" >&2
+  exit $?
+}
+
+if ! command -v "$bin" >/dev/null 2>&1; then
+  fallback
+fi
+
+out=$(mktemp) || {
+  printf 'secret-scan: cannot create temporary output\n' >&2
+  exit 2
+}
+trap 'rm -f "$out"' EXIT HUP INT TERM
+
+"$bin" protect --staged --config "$config" --redact --no-banner >"$out" 2>&1
+status=$?
+cat "$out" >&2
+
+if [ "$status" -eq 0 ]; then
+  exit 0
+fi
+
+# Older/newer gitleaks releases may not support `protect --staged`; retry `detect --staged`.
+if grep -qiE 'unknown (command|flag|shorthand flag)|unknown subcommand|accepts 0 arg' "$out"; then
+  "$bin" detect --staged --config "$config" --redact --no-banner >"$out" 2>&1
+  status=$?
+  cat "$out" >&2
+  if [ "$status" -eq 0 ]; then
+    exit 0
+  fi
+  if grep -qiE 'unknown (command|flag|shorthand flag)|unknown subcommand|accepts 0 arg' "$out"; then
+    fallback
+  fi
+fi
+
+# Any non-zero gitleaks result (leaks or runtime failure) blocks the commit (fail-closed).
+exit "$status"

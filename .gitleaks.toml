@@ -1,0 +1,112 @@
+# Single source of truth for secret scanning (gitleaks v8.18.4).
+# All patterns are generic: no internal hostnames, real email addresses,
+# real credentials, real template IDs, or internal business/flow names.
+title = "everything-as-code secret scanning"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "eac-internal-host-suffix"
+description = "Generic internal/IDC domain suffix (suffix labels only, no concrete host)"
+regex = '''(?i)\b[a-z0-9][a-z0-9.-]*\.(?:woa|oa)\.com\b'''
+tags = ["internal", "domain"]
+
+[[rules]]
+id = "eac-corporate-email"
+description = "Email address outside documented public and placeholder domains"
+regex = '''(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b'''
+tags = ["internal", "email"]
+
+[rules.allowlist]
+description = "Public API host and reserved placeholder email domains"
+regexes = [
+  '''(?i)@(?:example\.(?:com|test|org|net)|invalid|users\.noreply\.github\.com)\b''',
+  '''(?i)@qyapi\.weixin\.qq\.com\b''', # public WeCom API host in URL userinfo tests
+]
+
+[[rules]]
+id = "eac-uuid-secret"
+description = "UUID-shaped credential, including webhook key format"
+regex = '''(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'''
+tags = ["credential", "uuid"]
+
+[rules.allowlist]
+description = "Nil UUID placeholder used in tests and schemas"
+regexes = ['''00000000-0000-0000-0000-000000000000''']
+
+[[rules]]
+id = "eac-template-id"
+description = "Numeric template identifier assigned in configuration or code"
+regex = '''(?i)\btemplate[_-]?id\s*[:=]\s*[\x27"]?\d{3,}'''
+tags = ["internal", "identifier"]
+
+[rules.allowlist]
+description = "All-zero placeholder template identifiers"
+regexes = ['''(?i)template[_-]?id\s*[:=]\s*[\x27"]?0{3,}''']
+
+[[rules]]
+id = "eac-internal-entity-cjk"
+description = "Internal business, flow, project, product, or application name in structured files"
+regex = '''(?:业务名|流程名|项目名称|产品名|应用名|business[_-]?name|flow[_-]?name|project[_-]?name)\s*[:=]\s*[\x27"]?[一-鿿A-Za-z0-9_-]{2,}'''
+paths = ['''(?i)\.ya?ml$''', '''(?i)\.json$''']
+tags = ["internal", "entity"]
+
+[rules.allowlist]
+description = "Public example pipelines and this rule definition"
+paths = [
+  '''^examples/login\.yaml$''',
+  '''^examples/form\.yaml$''',
+  '''^\.gitleaks\.toml$''',
+]
+
+[allowlist]
+description = "Narrow, reviewed exceptions for public constants and hermetic test fixtures"
+
+regexes = [
+  # test/wecom.test.js: fake webhook key used to exercise URL validation and redaction
+  '''TestKey_abc123XYZ-987''',
+  # test/screenshot-webhook.test.js: fake webhook key used by screenshot notification tests
+  '''ShotKey_abc123XYZ-987''',
+  # test/author-session.test.js: fake webhook key used by notification tests
+  '''AuthorKey_abc123XYZ-987''',
+  # test/plugin.test.js: fake cookie/API key string used by plugin redaction test
+  '''TOKEN_SECRET_1234567890''',
+  '''KEY_ABCDEF1234567890''',
+  # test/wecom.test.js: short fake credential/token/cookie/password literals in redaction test
+  '''SECRET123''',
+  '''SECRET_QUERY_VALUE''',
+  '''SUPER_SECRET_VALUE_999''',
+  '''ABCDEF''',
+  '''hunter2''',
+  '''YOUR_KEY_PLACEHOLDER''',
+  '''<real-key>''',
+  # test/wecom.test.js: deterministic fake base64 image payload used by redaction test
+  '''c3VwZXJzZWNyZXQtaW1hZ2UtYnl0ZXMtcGFkZGluZy0xMjM0NTY3ODkw''',
+  # test/plugin.test.js: deterministic fake base64 fixture (plain "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456")
+  '''QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVoxMjM0NTY=''',
+  # src/llm.js, src/errors.js, src/wecom.js, docs: authorization header template, not a credential
+  '''Bearer \$\{apiKey\}''',
+  '''Bearer \$\{this\.apiKey\}''',
+  '''Bearer k''',
+  # src/wecom.js, docs/webhook-notifications.md, test/wecom.test.js: public WeCom API host
+  '''qyapi\.weixin\.qq\.com''',
+  # test/params.test.js: fixed deterministic plan checksum, not a secret
+  '''63121d397c4479a5d66843b70b89178c46d02b78d9da1dfdb698d9190e82d3f9''',
+  # test/validate.test.js: minimal placeholder address in schema validation fixture
+  '''a@b\.com''',
+  # examples/*.yaml, docs/*.md, README.md, test/*.test.js: reserved example domain addresses
+  '''user@example\.com''',
+  # scripts/check-commit-identities.mjs: public GitHub bot noreply identities in allowlist
+  '''(?:noreply|actions)@github\.com''',
+]
+
+stopwords = [
+  # Reserved example and documentation domains (RFC 2606 / RFC 6761 / GitHub noreply)
+  "example.com",
+  "example.test",
+  "example.org",
+  "example.net",
+  "@invalid",
+  "users.noreply.github.com",
+]

@@ -254,6 +254,21 @@ npm run test:integration  # integration tests only (real playwright + cached chr
 
 When scanning the repository for internal-network identifiers, exclude `node_modules/` to avoid unrelated keyword matches in dependencies.
 
+## Secret scanning
+
+A two-gate setup prevents sensitive data from entering git history:
+
+- **Local pre-commit gate**: `npm run secrets:install-hook` sets `core.hooksPath` to `.githooks`; `.githooks/pre-commit` runs pinned-compatible `gitleaks protect --staged --config .gitleaks.toml --redact --no-banner` (with a zero-dependency Node fallback scanner when gitleaks is unavailable). Any leak blocks the commit; there is no skip environment variable.
+- **CI gate**: `.github/workflows/gitleaks.yml` installs a SHA256-verified gitleaks binary and runs `gitleaks detect --source . --config .gitleaks.toml --redact --no-banner --exit-code 1`, plus an incremental noreply author/committer identity check.
+
+All custom rules live in `.gitleaks.toml` (generic internal domain suffix labels, non-placeholder emails, UUID-shaped keys, numeric template IDs, and CJK business/flow entity names in structured files). To run the local fallback scanner over tracked files:
+
+```bash
+npm run secrets:check
+```
+
+Use a GitHub noreply address (`<account-id>+<username>@users.noreply.github.com`) for commits. `--no-verify` bypasses the local hook only; CI still enforces the same rules. For allowlist maintenance, version/checksum upgrades, incident response, and the internal suffix trade-off, see [docs/secret-scanning.md](docs/secret-scanning.md).
+
 ## Known limitations
 
 - Drag actions are ignored for now.
