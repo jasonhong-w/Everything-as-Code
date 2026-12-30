@@ -26,12 +26,14 @@ import {
   ALLOWED_SNAPSHOT_SCHEMES,
 } from '../../../../src/snapshot.js';
 import { toPlaywrightLocator, describeTarget } from '../../../../src/locator.js';
-import { ACTIONS } from '../../../../src/schema.js';
+import { ACTIONS, DEFAULT_ANTD_DROPDOWN } from '../../../../src/schema.js';
 import { compileYaml } from '../../../../src/compiler.js';
+import { selectCustomOption } from '../../../../src/actions/select-custom.js';
 import {
   AmbiguousTargetError,
   CompileError,
   DriverError,
+  redactSensitiveText,
   safeErrorReason,
 } from '../../../../src/errors.js';
 import {
@@ -174,18 +176,27 @@ async function gotoAndSettle(page, url, deps) {
   await settle(page, deps);
 }
 
-/** 去掉 query/hash，避免会话文件与 stdout 中出现 key/token/cookie 等查询参数。 */
+/** 清除 query 与 hash 内 query，保留 hash 路径（SPA 路由），残余经 redactWebhook 脱敏。 */
 function sanitizeNavigationUrl(url) {
   try {
     const u = new URL(url);
     u.search = '';
-    u.hash = '';
-    return u.href;
+    u.hash = u.hash ? u.hash.split('?')[0] : '';
+    return redactWebhook(u.href) ?? '';
   } catch {
     return redactWebhook(String(url ?? '')) ?? '';
   }
 }
 
+function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** readPageUrl 返回持久化用的安全 URL（保留 hash 路径，绝不含 query 凭据）。 */
 function readPageUrl(page, fallback) {
   try {
     if (typeof page.url === 'function') {
@@ -194,6 +205,24 @@ function readPageUrl(page, fallback) {
     }
   } catch {}
   return sanitizeNavigationUrl(fallback);
+}
+
+/**
+ * 复用 persistent profile 时浏览器会恢复到当前页（含 hash 路由与 bizID 等 query）。
+ * 仅当 live page.url() 为空或与会话 origin 不一致时才重新 goto(session.currentUrl)。
+ */
+async function ensureLivePage(page, sessionUrl, deps) {
+  let live = '';
+  try {
+    if (typeof page.url === 'function') {
+      const value = page.url();
+      if (typeof value === 'string') live = value;
+    }
+  } catch {}
+  if (!live || !sameOrigin(live, sessionUrl)) {
+    await gotoAndSettle(page, sessionUrl, deps);
+  }
+  return readPageUrl(page, sessionUrl);
 }
 
 async function readPageTitle(page) {
@@ -216,7 +245,9 @@ async function buildPageSnapshot(page, url, deps) {
 function safeUrlForCaption(url) {
   try {
     const u = new URL(url);
-    return `${u.origin}${u.pathname}`;
+    const base = `${u.origin}${u.pathname}`;
+    const hashPath = u.hash ? u.hash.split('?')[0] : '';
+    return hashPath ? (redactWebhook(`${base}${hashPath}`) ?? base) : base;
   } catch {
     return '(unknown-url)';
   }
@@ -293,6 +324,14 @@ function validateStep(raw) {
   if (!ACTIONS.includes(step.action)) {
     throw new CompileError(`step action 不在白名单: ${step.action}（允许: ${ACTIONS.join(', ')}）`);
   }
+  if (step.action === 'check_by_values') {
+    throw new CompileError('check_by_values 需要运行期传入的值，录制期无法 perform；请用 pipeline run --param 传参执行');
+  }
+  if (step.action === 'upload' || step.action === 'capture_text') {
+    if (JSON.stringify(step).includes('${')) {
+      throw new CompileError(`${step.action} 含 \${...} 参数引用，录制期无法 perform；请用字面测试路径录制后改走 pipeline run --param 传参执行`);
+    }
+  }
   const doc = {
     version: 1,
     name: 'author-session-step',
@@ -348,6 +387,50 @@ async function executeStep(page, step, deps) {
       }
       break;
     case 'select': await locator.selectOption((step.values ?? [step.value]).map(String)); break;
+    case 'select_custom':
+      await selectCustomOption(page, step, step.dropdown ?? DEFAULT_ANTD_DROPDOWN);
+      break;
+    case 'upload': {
+      const fileLocator = page.locator(step.file_css);
+      if (typeof fileLocator?.setInputFiles !== 'function') {
+        throw new DriverError('locator.setInputFiles 不可用，无法执行 upload');
+      }
+      const count = await fileLocator.count();
+      if (count === 0) throw new DriverError(`upload 未找到文件输入控件 (${step.id})`);
+      if (count > 1) {
+        const err = new AmbiguousTargetError(
+          `E_AMBIGUOUS_TARGET: upload 文件输入控件命中 ${count} 个 (${step.id})`,
+          { stepId: step.id, count },
+        );
+        err.rule = 'E_AMBIGUOUS_TARGET';
+        throw err;
+      }
+      await fileLocator.setInputFiles(String(step.value));
+      break;
+    }
+    case 'capture_text': {
+      const contentLocator = step.content_css !== undefined
+        ? page.locator(step.content_css) : locator;
+      const count = await contentLocator.count();
+      if (count === 0) throw new DriverError(`capture_text 未找到内容 (${step.id})`);
+      let text;
+      if (step.content_css !== undefined) {
+        if (count > 1) {
+          const err = new AmbiguousTargetError(
+            `E_AMBIGUOUS_TARGET: capture_text 命中 ${count} 个元素 (${step.id})`,
+            { stepId: step.id, count },
+          );
+          err.rule = 'E_AMBIGUOUS_TARGET';
+          throw err;
+        }
+        text = await contentLocator.innerText();
+      } else {
+        const texts = typeof contentLocator.allInnerTexts === 'function'
+          ? await contentLocator.allInnerTexts() : [await contentLocator.innerText()];
+        text = texts.join('\n');
+      }
+      return { text: redactSensitiveText(text), outputKey: step.output ?? step.save };
+    }
     case 'check': await locator.check(); break;
     case 'uncheck': await locator.uncheck(); break;
     case 'hover': await locator.hover(); break;
@@ -430,8 +513,7 @@ export async function runCommand(cmd, args = [], deps = {}) {
   if (cmd === 'snapshot') {
     const session = requireSession(path);
     const out = await withContext(session, d, async ({ page }) => {
-      await gotoAndSettle(page, session.currentUrl, d);
-      const currentUrl = readPageUrl(page, session.currentUrl);
+      const currentUrl = await ensureLivePage(page, session.currentUrl, d);
       const snapshot = await buildPageSnapshot(page, currentUrl, d);
       const screenshotSent = d.flags.notify
         ? await maybeNotify({
@@ -449,8 +531,7 @@ export async function runCommand(cmd, args = [], deps = {}) {
   if (cmd === 'notify') {
     const session = requireSession(path);
     return withContext(session, d, async ({ page }) => {
-      await gotoAndSettle(page, session.currentUrl, d);
-      const currentUrl = readPageUrl(page, session.currentUrl);
+      const currentUrl = await ensureLivePage(page, session.currentUrl, d);
       const userCaption = d.positionals.join(' ').trim();
       const caption = userCaption
         ? `[author-session] ${userCaption}`
@@ -471,7 +552,7 @@ export async function runCommand(cmd, args = [], deps = {}) {
     const step = validateStep(d.positionals[0]);
     const session = requireSession(path);
     const out = await withContext(session, d, async ({ page }) => {
-      await gotoAndSettle(page, session.currentUrl, d);
+      await ensureLivePage(page, session.currentUrl, d);
       if (step.action !== 'open') await assertUnambiguous(page, step);
       await executeStep(page, step, d);
       const currentUrl = readPageUrl(page, session.currentUrl);

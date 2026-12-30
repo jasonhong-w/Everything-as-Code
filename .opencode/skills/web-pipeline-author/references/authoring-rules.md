@@ -4,9 +4,13 @@ Concise rules for `web-pipeline-author`; full schema: `docs/pipeline-schema.md`.
 
 ## Action whitelist
 
-`open` (alias `goto`, prefer `open`), `click`, `fill`, `type`, `select`, `check`,
-`uncheck`, `press`, `hover`. Interactive steps require `id`, `action`, `target`,
-`text`; `open` requires `id`, `url` (`file:` / `http:` / `https:`).
+`open` (alias `goto`, prefer `open`), `click`, `fill`, `type`, `select`, `select_custom`,
+`check_by_values`, `check`, `uncheck`, `press`, `hover`, `capture`, `capture_text`, `upload`.
+Interactive steps require `id`, `action`, `target`, `text`; `open` requires `id`, `url` (`file:` / `http:` / `https:`).
+`select` is native `<select>` only; `select_custom` covers antd **and TDesign** custom dropdowns via static
+`dropdown: { container_css, item_css }` (snapshot only recognizes antd — choose `select_custom` explicitly via
+Form 1「B 其他」for TDesign); `check_by_values` is not performable during authoring.
+Common step field `when: always|execute_only` (default `always`, omitted from plan) marks execute-only steps skipped by `--dry-run`.
 
 ## Target dimension priority
 
@@ -42,9 +46,12 @@ All comparisons use `normalizeText` (trim + collapse whitespace). Copy
 | `E_EMPTY_TARGET_DIMENSION` | A string target dimension is blank | Remove or fill the dimension |
 | `E_URL_SCHEME` | `open` URL lacks `file:`/`http:`/`https:` | Use an absolute allowed-scheme URL |
 | `E_COMPILE` / `E_YAML` | Schema or YAML syntax error | Follow `path` and `hint`; fix fields, not the checksum |
+| `E_MATCH_INVALID` / `E_VAR_NOT_ARRAY` | Static `match`/`dropdown` invalid, or bare `${arr}` in `match_values` not an array variable | Fix static config; declare `params.<name>.type: array` or use `${arr[i]}` |
+| `E_WHEN_INVALID` / `E_STATIC_CSS_INVALID` | `when` not `always`/`execute_only`, or `file_css`/`content_css` empty / contains `${}` | Use a static enum value and static CSS (no interpolation) |
+| `E_DRY_RUN_INVALID` / `E_DRY_RUN_NO_OUTPUT` | `--dry-run` without any `execute_only` step, or without `capture_text` before the first `execute_only` step | Add `when: execute_only` to the submission step and a preceding `capture_text` step |
 | `E_CHECKSUM` / `E_PLAN_NORMALIZED` | Plan was tampered with or not normalized | Regenerate via `compileYaml`, never hand-edit `checksum` |
 | `W_SKIPPED_NO_ANCHOR` / `NO_TEXT_ANCHOR` | No visible text anchor exists for the element | Do not record this element; choose another locator or confirm with the user |
-| `W_NTH_USED`, `W_CSS_TARGET`, `W_PRESS_TARGET_IGNORED`, `W_STEP_ID_STYLE` | Soft warnings (do not block save) | Explain to the user; prefer semantic locators and ASCII snake_case ids |
+| `W_NTH_USED`, `W_CSS_TARGET`, `W_PRESS_TARGET_IGNORED`, `W_STEP_ID_STYLE`, `W_MULTIPLE_MATCH_PICK`, `W_CHECK_ALL_MATCHES`, `W_EXECUTE_ONLY_STEP` | Soft warnings (do not block save) | Explain to the user; prefer semantic locators and ASCII snake_case ids |
 
 Validation gate: `ok: true && errors.length === 0` after every append and before
 final save. Do not fabricate text or bypass a failing check.
@@ -65,6 +72,43 @@ final save. Do not fabricate text or bypass a failing check.
   ambiguous targets with `E_AMBIGUOUS_TARGET` (exit code 11), and pushes the
   post-action screenshot automatically.
 - Multi-step advancement uses consecutive B; the final A records and ends.
+
+## New action recording rules
+
+- `select_custom`: snapshot emits `suggestedAction: 'select_custom'`, `needsInput: ['value']`,
+  `suggestedTextAnchor` = verbatim placeholder (e.g. `请选择项目`), and `suggestedTarget` = unique
+  `customSelectRootCss`. In Form 1, ask for a **literal test option value** and use it in
+  `perform` (which executes `selectCustomOption`). **Never write the literal test value into the
+  YAML**: replace it with a `${project}`-style parameter reference declared in `params` and
+  re-validate with `validate-pipeline.mjs`.
+- `check_by_values`: `perform` explicitly rejects it (`CompileError(2)` — runtime values cannot be
+  supplied during recording). Record it via Form 1 **「B 其他」**: set static `target`/`text`,
+  `match` (`row`, `value_header`, scoped `header_css`, `checkbox_css`, `pick`, `contains`,
+  `value_pattern`), and `match_values: ["${<array-param>}"]`; declare the array param in `params`,
+  then run `validate-pipeline.mjs` before saving. Runtime values are passed via `pipeline run --param`.
+
+- `upload`: snapshot does not emit an upload step (the `input[type=file]` has empty `innerText` and cannot be a
+  `target`). Record via Form 1「B 其他」: `target` + `text` = visible trigger (e.g. button `选择文件`),
+  `file_css` = static unique `input[type=file]` CSS (e.g.
+  `div.t-upload.t-upload--theme-file-input input[type=file]`), `value: "${<string-param>}"` declared in `params`.
+  During recording, `perform` accepts only a **literal test file path** (any `${...}` in `upload` /
+  `capture_text` is rejected with `CompileError(2)` — use `pipeline run --param` for runtime values).
+  **Never write the literal file path into the YAML.** `perform` uses `file_css` + `setInputFiles`, and
+  captions/actionLog/errors never include the path (`[redacted-file-path]`).
+- `capture_text` + `--dry-run`: `capture_text` reads a static `content_css` (exactly 1 match) or `target`
+  text, `save` declares a string variable, optional `output` sets the `result.outputs` key. Put
+  `when: execute_only` on the final submit step, and validate with `pipeline run --dry-run` to obtain
+  `result.outputs` without submitting. Runtime text never enters plan/checksum/events/caption.
+- TDesign dropdowns: use `select_custom` with explicit static `dropdown: { container_css, item_css }`;
+  no new action is needed.
+
+## SPA hash routes
+
+`sanitizeNavigationUrl` strips `?query` and hash query (`#/route?bizID=...` → `#/route`) so secrets and
+runtime `bizID` are never persisted to the session file, while **hash paths are preserved** for SPA routing.
+Persistent-profile commands (`snapshot`, `notify`, `perform`) prefer the live `page.url()` (including full
+hash + query) and only `goto(session.currentUrl)` when the live URL is empty or its origin differs, so
+in-page navigation state is not lost. Captions append only the redacted hash path (never query strings).
 
 ## Screenshots, webhook & redaction
 

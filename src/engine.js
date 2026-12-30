@@ -12,12 +12,16 @@
 
 import { assertPlanIntegrity, resolveParams, resolveStep } from './compiler.js';
 import { normalizeText } from './locator.js';
+import { MULTI_MATCH_ACTIONS } from './schema.js';
 import {
   TextMismatchError,
   AmbiguousTargetError,
   BackendUnavailableError,
+  CompileError,
   DriverError,
   PluginError,
+  redactSensitiveText,
+  DEFAULT_MAX_OUTPUT_CHARS,
   errorToJSON,
   EXIT_CODES,
 } from './errors.js';
@@ -29,6 +33,8 @@ import { PlaywrightDriver } from './drivers/playwright.js';
 const NO_REVIEW_NAV = Object.freeze({ skipped: true, reason: 'NAVIGATION' });
 const NO_REVIEW_OPENCLI = Object.freeze({ skipped: true, reason: 'OPENCLI_BACKEND' });
 const IPV4_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+
+export { DEFAULT_MAX_OUTPUT_CHARS };
 
 /** 从文本数组中提取合法 IPv4（逐段 0-255），去重保序。 */
 export function extractIPv4(texts) {
@@ -96,9 +102,17 @@ function publicOptions(options) {
 
 /** 执行一条流水线的全部步骤，事件写入 events（失败时也保留已执行步骤）。 */
 async function executeSteps(plan, driver, backend, ctx, events, emitHook) {
-  const { aiConfig, llm, logger, vars } = ctx;
+  const { aiConfig, llm, logger, vars, outputs, dryRun, skippedSteps, maxChars } = ctx;
 
-  for (const rawStep of plan.steps) {
+  for (let i = 0; i < plan.steps.length; i += 1) {
+    const rawStep = plan.steps[i];
+    // dry-run 只执行到首个 execute_only 步之前；其后所有步均不计入 events / hooks。
+    if (dryRun && rawStep.when === 'execute_only') {
+      for (let j = i; j < plan.steps.length; j += 1) {
+        skippedSteps.push({ seq: plan.steps[j].seq, id: plan.steps[j].id, reason: 'DRY_RUN' });
+      }
+      break;
+    }
     const step = resolveStep(rawStep, vars);
     const base = { seq: step.seq, id: step.id, action: step.action, backend };
 
@@ -121,9 +135,9 @@ async function executeSteps(plan, driver, backend, ctx, events, emitHook) {
         );
       }
 
-      // 2) 唯一性检查（capture 允许命中多个元素）
+      // 2) 唯一性检查（capture / capture_text 允许命中多个元素）
       const count = await driver.count(step.target, step);
-      if (step.action !== 'capture'
+      if (!MULTI_MATCH_ACTIONS.includes(step.action)
         && typeof count === 'number' && count > 1 && step.target.nth === undefined) {
         throw new AmbiguousTargetError(
           `定位到 ${count} 个元素 (${step.id})，请提供更具体的 target 或指定 nth`,
@@ -141,6 +155,13 @@ async function executeSteps(plan, driver, backend, ctx, events, emitHook) {
           throw new DriverError(`未捕获到 IPv4 (${step.id})`, { stepId: step.id, seq: step.seq });
         }
         vars[step.save] = step.take === undefined ? ips : ips.slice(0, step.take);
+      } else if (step.action === 'capture_text') {
+        const actionResult = await driver.perform(step);
+        const text = redactSensitiveText(String(actionResult?.text ?? ''), { maxChars });
+        const outputKey = step.output ?? step.save;
+        vars[step.save] = text;
+        outputs[outputKey] = text;
+        event.outputKey = outputKey; // 事件只记键名，绝不记正文
       } else {
         await driver.perform(step);
       }
@@ -169,26 +190,34 @@ function summarizeAiReview(events, backend, aiConfig, llm) {
   return { enabled: true, steps: reviewed };
 }
 
-function successResult(plan, backend, events, fallback, aiConfig, llm, finalUrl) {
+function successResult(plan, backend, events, fallback, aiConfig, llm, finalUrl, meta) {
   return {
     ok: true,
     name: plan.name,
     checksum: plan.checksum,
     backend,
+    mode: meta.mode,
     stepsExecuted: events.length,
     events,
+    outputs: { ...meta.outputs },
+    skippedSteps: [...meta.skippedSteps],
     fallback,
     aiReviewSkipped: summarizeAiReview(events, backend, aiConfig, llm),
     finalUrl,
   };
 }
 
-function failureResult(err, { backend, fallback, events, aiConfig, llm, finalUrl }) {
+function failureResult(err, {
+  backend, fallback, events, aiConfig, llm, finalUrl, mode, outputs, skippedSteps,
+}) {
   return {
     ok: false,
     backend,
+    mode,
     stepsExecuted: events.length,
     events,
+    outputs: { ...outputs },
+    skippedSteps: [...skippedSteps],
     fallback,
     aiReviewSkipped: summarizeAiReview(events, backend, aiConfig, llm),
     error: errorToJSON(err),
@@ -207,6 +236,8 @@ export async function runPipeline(plan, options = {}) {
   const logger = options.logger ?? console;
   const events = [];
   let vars = {};
+  let outputs = {};
+  const skippedSteps = [];
   const pluginState = {};
   const pluginErrors = [];
   const plugins = Array.isArray(options.plugins) ? options.plugins : [];
@@ -260,6 +291,7 @@ export async function runPipeline(plan, options = {}) {
 
   let finalBackend = null;
   let fallback = null;
+  let runMode = options.dryRun === true ? 'dry_run' : 'execute';
   let currentDriver = null;
   let aiConfig = { mode: 'auto', failOpen: false, ...(options.aiReviewConfig || {}) };
   let llm = aiConfig.llm ?? null;
@@ -267,24 +299,44 @@ export async function runPipeline(plan, options = {}) {
 
   try {
     assertPlanIntegrity(plan);
-    vars = resolveParams(plan, options);
+    // fail-closed 前置校验：dryRun 语义或输出前提不满足时，driver 未 init 即报错。
+    if ('dryRun' in options && options.dryRun !== undefined && typeof options.dryRun !== 'boolean') {
+      throw new CompileError('dryRun 必须是布尔值', { rule: 'E_DRY_RUN_INVALID' });
+    }
+    const dryRun = options.dryRun === true;
+    const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+    const firstExecuteOnly = steps.findIndex((s) => s && s.when === 'execute_only');
+    if (dryRun && firstExecuteOnly === -1) {
+      throw new CompileError('dry-run 模式要求至少一个 when: execute_only 步骤',
+        { rule: 'E_DRY_RUN_INVALID' });
+    }
+    if (dryRun && !steps.slice(0, firstExecuteOnly).some((s) => s && s.action === 'capture_text')) {
+      throw new CompileError('dry-run 模式在首个 execute_only 步之前缺少 capture_text 步骤',
+        { rule: 'E_DRY_RUN_NO_OUTPUT' });
+    }
+    const baseVars = resolveParams(plan, options);
+    vars = { ...baseVars };
     hookState.vars = vars;
     await emitHook('beforeRun');
 
     const backendOpt = options.backend || plan.config?.backend || 'auto';
     const session = plan.config?.session || 'pipeline';
-    const ctx = { aiConfig, llm, logger, vars };
+    const maxChars = Number.isInteger(options.maxOutputChars) && options.maxOutputChars > 0
+      ? options.maxOutputChars : DEFAULT_MAX_OUTPUT_CHARS;
+    const ctx = { aiConfig, llm, logger, vars, outputs, dryRun, skippedSteps, maxChars };
+    runMode = dryRun ? 'dry_run' : 'execute';
+    const meta = { mode: runMode, outputs, skippedSteps };
 
     if (backendOpt === 'playwright') {
       finalBackend = 'playwright';
       await prepareDriver(options.drivers?.playwright || new PlaywrightDriver());
       await executeSteps(plan, currentDriver, finalBackend, ctx, events, emitHook);
-      result = successResult(plan, finalBackend, events, fallback, aiConfig, llm, await readFinalUrl(currentDriver));
+      result = successResult(plan, finalBackend, events, fallback, aiConfig, llm, await readFinalUrl(currentDriver), meta);
     } else if (backendOpt === 'opencli') {
       finalBackend = 'opencli';
       await prepareDriver(options.drivers?.opencli || new OpenCliDriver({ session }));
       await executeSteps(plan, currentDriver, finalBackend, ctx, events, emitHook);
-      result = successResult(plan, finalBackend, events, fallback, aiConfig, llm, await readFinalUrl(currentDriver));
+      result = successResult(plan, finalBackend, events, fallback, aiConfig, llm, await readFinalUrl(currentDriver), meta);
     } else {
       // ---- auto: 先探测 opencli ----
       const probe = options.probe
@@ -303,6 +355,13 @@ export async function runPipeline(plan, options = {}) {
           await closeDriver(currentDriver, logger);
           currentDriver = null;
           events.length = 0; // 从头重跑
+          // 重置 vars/outputs/skippedSteps，防止 opencli 半程残留污染 playwright 重跑。
+          for (const key of Object.keys(vars)) delete vars[key];
+          Object.assign(vars, baseVars);
+          for (const key of Object.keys(outputs)) delete outputs[key];
+          skippedSteps.length = 0;
+          hookState.vars = vars;
+          ctx.vars = vars;
           finalBackend = 'playwright';
           await prepareDriver(options.drivers?.playwrightFresh
             || options.drivers?.playwright || new PlaywrightDriver());
@@ -316,7 +375,7 @@ export async function runPipeline(plan, options = {}) {
         await prepareDriver(options.drivers?.playwright || new PlaywrightDriver());
         await executeSteps(plan, currentDriver, finalBackend, ctx, events, emitHook);
       }
-      result = successResult(plan, finalBackend, events, fallback, aiConfig, llm, await readFinalUrl(currentDriver));
+      result = successResult(plan, finalBackend, events, fallback, aiConfig, llm, await readFinalUrl(currentDriver), meta);
     }
   } catch (err) {
     await emitHook('onError', { error: err }, { failOpen: true });
@@ -327,6 +386,9 @@ export async function runPipeline(plan, options = {}) {
       aiConfig,
       llm,
       finalUrl: await readFinalUrl(currentDriver),
+      mode: runMode,
+      outputs,
+      skippedSteps,
     });
   } finally {
     if (result) {

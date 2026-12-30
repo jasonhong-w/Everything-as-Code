@@ -10,22 +10,27 @@ plan JSON ───────────────► assertPlanIntegrity
    │
    ▼
 runPipeline (engine)
+   ├─ assertPlanIntegrity → dryRun fail-closed pre-check → resolveParams
    ├─ backend selection / whole-run fallback ──► OpenCliDriver.probe()
    │       ├─ available   ──► OpenCliDriver runs the whole pipeline
    │       └─ unavailable / unrecoverable error ──► fall back as a whole to PlaywrightDriver, rerun from scratch
    │
    └─ step-by-step execution executeSteps
+          ├─ dryRun && when=execute_only → skippedSteps.push(DRY_RUN), skip hooks/events
           ├─ open:            driver.open()
           └─ interactive steps:
                  ① exact comparison of readText(target) with step.text  → TextMismatchError
-                 ② count(target) uniqueness check               → AmbiguousTargetError
+                 ② count(target) uniqueness check (capture / capture_text exempt) → AmbiguousTargetError
                  ③ driver.perform(step)                    → action
+                    └─ capture_text: redactSensitiveText → vars[save] / outputs[outputKey]
+                                       events records only outputKey
                  ④ playwright only: aiReviewStep()
-                       ├─ screenshot → LlmVisionClient.review()
-                       ├─ has_error=true   → AIReviewError (always interrupt)
-                       └─ LLM failure → failOpen? allow through : interrupt
+                        ├─ screenshot → LlmVisionClient.review()
+                        ├─ has_error=true   → AIReviewError (always interrupt)
+                        └─ LLM failure → failOpen? allow through : interrupt
    ▼
-RunResult { ok, backend, events, fallback, aiReviewSkipped, error, exitCode }
+RunResult { ok, backend, mode, events, outputs, skippedSteps, fallback,
+            aiReviewSkipped, error, exitCode }
 ```
 
 ## Module responsibilities
@@ -59,6 +64,38 @@ RunResult { ok, backend, events, fallback, aiReviewSkipped, error, exitCode }
   only if the envelope lacks that field, degrade to `null` and emit a warning log.
 
 `toPlaywrightLocator()` produces a playwright `Locator`. Thus the same plan can switch as a whole between the two backends without rewriting locators.
+
+### 扩展动作：`select_custom` / `check_by_values`
+
+- `select_custom`（antd 自定义下拉）：PlaywrightDriver 与 `author-session.mjs` 共用
+  `src/actions/select-custom.js` 的 `selectCustomOption()`；OpenCliDriver 用 `SELECT_CUSTOM_CODE`
+  的 `run-code` 镜像同样逻辑，保证录制与执行不漂移。`dropdown` 静态可选，缺省 `DEFAULT_ANTD_DROPDOWN`。
+- `check_by_values`（按运行时值集合勾选行）：`resolveStep` 对 `match_values` 调用
+  `resolveMatchValues()`（裸 `${arr}` flatMap 展开、字面片段保留、浅拷贝不改原 step），
+  编译期 `checkVarRefs` 以 `arrayVars` 校验裸数组引用（`E_VAR_NOT_ARRAY`）。
+  PlaywrightDriver._check_by_values 与 OpenCliDriver 的 `CHECK_BY_VALUES_CODE` 镜像实现：
+  用静态 `header_css` 限定作用域解析 `value_header` 列索引，扫描 `match.row` 行单元格，
+  按 `contains` / `value_pattern` / `pick`（`first`\|`last`\|`all`，缺省严格唯一）勾选复选框；
+  错误码统一为 10 / 11 / 1。opencli run-code 缺失结果时抛「不支持」`DriverError`，
+  在写操作前触发 `auto` 整体回退 playwright。运行期审计对象仅写入 `actionLog`，绝不进 plan/checksum。
+- 文字锚点（`text`）、唯一性门禁（`count(target)>1` 且无 `nth` → 11）与插件 `ctx.step` 只读冻结保持不变。
+
+### 扩展动作：`upload` / `capture_text` 与条件分支
+
+- `upload`：`target`/`text` 指向可见触发按钮，`file_css` 是静态唯一 `input[type=file]` CSS（禁 `${}`），
+  `value` 复用 `VALUE_ACTIONS` 的 `${oss_file}` 插值。playwright 通过 `locator.setInputFiles()` 执行；
+  opencli 默认在任何 `_run`/写操作前抛含「不支持」的 `DriverError(UNSUPPORTED)`（无 `outcome:'unknown'`），
+  触发 `auto` 整体干净回退 playwright（清空 events，重置 `vars`/`outputs`/`skippedSteps`）。
+  三后端 `actionLog` 与错误消息经 `redactFilePath` 脱敏，绝不记录绝对文件路径。
+- `capture_text`：读取静态 `content_css` 或 `target` 的唯一元素文本，经 `redactSensitiveText`
+  （保留换行、凭据脱敏、默认 65536 字符截断）写入 `vars[save]` 与 `result.outputs[output ?? save]`，
+  `event` 只记 `outputKey`。OpenCliDriver 的 `CAPTURE_TEXT_CODE` 与 playwright 语义镜像，
+  空结果 → `UNSUPPORTED` 触发回退；语义码 `NO_CONTENT`/`AMBIGUOUS` 映射为 1 / 11。
+- 条件分支：公共字段 `when: always|execute_only` 默认省略不写入 plan（旧 plan checksum 字节级不变）。
+  `runPipeline(plan, { dryRun: true })` 在 `assertPlanIntegrity` 之后、`prepareDriver` 之前 fail-closed 校验
+  （无 `execute_only` → `E_DRY_RUN_INVALID`；首个 `execute_only` 前无 `capture_text` → `E_DRY_RUN_NO_OUTPUT`）；
+  跳过步不触发插件 hooks、不进 events，仅记录 `skippedSteps`。`result` 增 `mode` / `outputs` / `skippedSteps`，
+  `afterRun` 插件通过 `readonlyView` 自动获得只读冻结副本。
 
 ## Fallback strategy (why fallback is whole-run)
 

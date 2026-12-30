@@ -115,6 +115,41 @@ export function sanitizePluginText(value) {
   return text;
 }
 
+/**
+ * 文本返回值的凭据脱敏：保留换行，不引入堆栈信息，超长截断。
+ * 与 SENSITIVE_PATTERNS 同构，但面向多行正文与更长的输出上限。
+ */
+export const DEFAULT_MAX_OUTPUT_CHARS = 65536;
+const MULTILINE_SENSITIVE_PATTERNS = [
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
+  /[?&](?:key|token|secret|signature|sign|access_token|code)=[^\s&'"`<>\r\n]+/gi,
+  /\b(?:key|cookie|set-cookie|authorization|token|secret|password|passwd|credential|webhook|api[-_]?key|access[-_]?key|signature)\s*[:=]\s*[^\s;,}\r\n]+/gi,
+  /\b(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*\d)[A-Za-z0-9+/]{24,}={0,2}\b/g,
+];
+
+export function redactSensitiveText(text, { maxChars = DEFAULT_MAX_OUTPUT_CHARS } = {}) {
+  let out = String(text ?? '');
+  for (const re of MULTILINE_SENSITIVE_PATTERNS) out = out.replace(re, '[redacted]');
+  const limit = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : DEFAULT_MAX_OUTPUT_CHARS;
+  const marker = '\n[redacted-truncated]';
+  if (out.length > limit) {
+    out = `${out.slice(0, Math.max(0, limit - marker.length))}${marker}`;
+  }
+  return out;
+}
+
+/** 脱敏绝对/Windows 文件路径；用于日志、actionLog 与错误消息。 */
+export function redactFilePath(value) {
+  if (value === undefined || value === null) return value;
+  let text = String(value);
+  text = text.replace(/\b[A-Za-z]:[\\/][^\s"'<>`;,)\]]+/g, '[redacted-file-path]');
+  text = text.replace(
+    /(^|[\s"'=(\[,])(?:\/[^\s"'<>`;,)\]]+)+/g,
+    '$1[redacted-file-path]',
+  );
+  return text;
+}
+
 /** 从任意异常提取不含堆栈/凭据的简短原因。 */
 export function safeErrorReason(err) {
   if (err instanceof Error) {

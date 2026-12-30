@@ -21,11 +21,11 @@ import { PlaywrightDriver } from './drivers/playwright.js';
 import { CompileError, AIReviewConfigError, errorToJSON, EXIT_CODES } from './errors.js';
 
 const VALUE_FLAGS = new Set([
-  'out', 'backend', 'ai-review', 'model', 'base-url', 'api-key', 'max-tokens',
+  'out', 'backend', 'ai-review', 'mode', 'model', 'base-url', 'api-key', 'max-tokens',
   'plugin', 'plugin-config', 'param', 'params-file',
 ]);
 const REPEATABLE_FLAGS = new Set(['plugin', 'param']);
-const BOOL_FLAGS = new Set(['json', 'fail-open']);
+const BOOL_FLAGS = new Set(['json', 'fail-open', 'dry-run']);
 
 function setFlag(flags, key, value) {
   if (REPEATABLE_FLAGS.has(key)) {
@@ -73,7 +73,14 @@ export function parseArgs(argv) {
 function printHuman(result) {
   const lines = [];
   lines.push(result.ok ? `✅ 流水线执行成功 (后端: ${result.backend})` : `❌ 流水线执行失败 (后端: ${result.backend})`);
+  lines.push(`模式: ${result.mode === 'dry_run' ? 'dry_run' : 'execute'}`);
   lines.push(`步骤数: ${result.stepsExecuted}`);
+  if (result.skippedSteps && result.skippedSteps.length) {
+    lines.push(`跳过步骤: ${result.skippedSteps.length}`);
+  }
+  if (result.outputs && Object.keys(result.outputs).length) {
+    lines.push(`输出键: ${Object.keys(result.outputs).join(', ')}`);
+  }
   lines.push(`页面 URL: ${result.finalUrl ? result.finalUrl : '(无)'}`);
   if (result.fallback) {
     lines.push(`回退: ${result.fallback.from} -> ${result.fallback.to} (${result.fallback.reason})`);
@@ -242,6 +249,14 @@ async function cmdRun(positionals, flags) {
   if (!['auto', 'opencli', 'playwright'].includes(backend)) {
     throw new CompileError(`--backend 非法: ${backend}`);
   }
+  const runMode = flags.mode ?? 'execute';
+  if (!['dry-run', 'execute'].includes(runMode)) {
+    throw new CompileError(`--mode 非法: ${runMode}（允许 dry-run / execute）`);
+  }
+  if (flags['dry-run'] && runMode === 'execute') {
+    throw new CompileError('--dry-run 与 --mode execute 冲突');
+  }
+  const dryRun = flags['dry-run'] === true || runMode === 'dry-run';
   const failOpen = flags['fail-open'] ? true : Boolean(plan.config.fail_open);
 
   let llm = null;
@@ -269,6 +284,7 @@ async function cmdRun(positionals, flags) {
 
   const result = await runPipeline(plan, {
     backend,
+    dryRun,
     aiReviewConfig: { mode, failOpen, llm, llmConfig },
     drivers: {
       opencli: new OpenCliDriver({ session: plan.config.session }),

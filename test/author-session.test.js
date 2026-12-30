@@ -41,6 +41,8 @@ function makeHarness({ elements = BASE_ELEMENTS, env = {}, webhook = true } = {}
     },
     pressSequentially: async (value) => state.calls.push(`type:${name}:${value}`),
     selectOption: async (values) => state.calls.push(`select:${name}:${values.join(',')}`),
+    setInputFiles: async (value) => state.calls.push(`setInputFiles:${name}:${value}`),
+    innerText: async () => { state.calls.push(`innerText:${name}`); return '捕获文本'; },
     check: async () => state.calls.push(`check:${name}`),
     uncheck: async () => state.calls.push(`uncheck:${name}`),
     hover: async () => state.calls.push(`hover:${name}`),
@@ -253,4 +255,85 @@ test('PIPELINE_WEBHOOK_CONFIG_PATH：仓库外 config 文件提供凭据，路�
   const missing = await runCommand('snapshot', ['--notify'], deps);
   assert.equal(missing.screenshotSent, false);
   assert.equal(state.warnings.join(' ').includes(dir), false);
+});
+
+test('hash 路由保留路径、剥离 query 凭据；snapshot/perform/notify 优先 live page.url()', async () => {
+  const hashUrl = 'https://app.test/#/accessDataFoco/businessChange?key=SECRET_QUERY_VALUE';
+  const { state, deps } = makeHarness({ env: { PIPELINE_WEBHOOK_INCLUDE_CAPTION: '1' } });
+  const opened = await runCommand('open', [hashUrl, '--notify'], deps);
+  assert.equal(opened.url, 'https://app.test/#/accessDataFoco/businessChange');
+  assert.equal(JSON.parse(readFileSync(state.sessionFile, 'utf8')).currentUrl,
+    'https://app.test/#/accessDataFoco/businessChange');
+  const dumpedOpen = JSON.stringify({ opened, session: readFileSync(state.sessionFile, 'utf8'),
+    payloads: state.fetchCalls.map((c) => c.payload), warnings: state.warnings });
+  assert.equal(dumpedOpen.includes('SECRET_QUERY_VALUE'), false);
+  assert.equal(dumpedOpen.includes(KEY), false);
+  const caption1 = state.fetchCalls[0].payload.text.content;
+  assert.ok(caption1.includes('#/accessDataFoco/businessChange'));
+  assert.equal(caption1.includes('SECRET_QUERY_VALUE'), false);
+
+  // SPA 路由跳转到 newChange?bizID=201845：live page.url() 含完整 hash + query
+  state.url = 'https://app.test/#/accessDataFoco/newChange?bizID=201845&key=SECRET_HASH_KEY';
+  state.calls.length = 0;
+  state.fetchCalls.length = 0;
+  const snap = await runCommand('snapshot', ['--notify'], deps);
+  assert.equal(state.calls.some((c) => c.startsWith('goto:')), false, 'snapshot 不应重新 goto 会话 URL');
+  assert.equal(snap.snapshot.url, 'https://app.test/#/accessDataFoco/newChange');
+  assert.equal(JSON.parse(readFileSync(state.sessionFile, 'utf8')).currentUrl,
+    'https://app.test/#/accessDataFoco/newChange');
+  const caption2 = state.fetchCalls[0].payload.text.content;
+  assert.ok(caption2.includes('#/accessDataFoco/newChange'));
+  assert.equal(caption2.includes('bizID'), false);
+  assert.equal(caption2.includes('SECRET_HASH_KEY'), false);
+  assert.equal(JSON.stringify({ snap, session: readFileSync(state.sessionFile, 'utf8'),
+    warnings: state.warnings }).includes('SECRET_HASH_KEY'), false);
+
+  // perform 同样不应重新导航、不丢 live bizID
+  state.calls.length = 0;
+  state.url = 'https://app.test/#/accessDataFoco/newChange?bizID=201845';
+  const uploadStep = {
+    id: 'upload_xml', action: 'upload',
+    target: { role: 'button', name: '选择文件' }, text: '选择文件',
+    file_css: 'div.t-upload input[type=file]',
+    value: '/tmp/example/oss_db.xml',
+  };
+  const res = await runCommand('perform', [JSON.stringify(uploadStep), '--confirm-danger', '--notify'], deps);
+  assert.equal(state.calls.some((c) => c.startsWith('goto:')), false);
+  assert.ok(state.calls.includes(
+    'setInputFiles:css:div.t-upload input[type=file]:/tmp/example/oss_db.xml'));
+  assert.equal(res.event.url, 'https://app.test/#/accessDataFoco/newChange');
+  assert.equal(state.url, 'https://app.test/#/accessDataFoco/newChange?bizID=201845', 'live 页 URL 未被 goto 覆盖');
+  assert.equal(JSON.parse(readFileSync(state.sessionFile, 'utf8')).currentUrl,
+    'https://app.test/#/accessDataFoco/newChange');
+  const caption3 = state.fetchCalls.find((c) => c.payload.msgtype === 'text').payload.text.content;
+  assert.equal(caption3.includes('oss_db.xml'), false, 'caption 不含文件路径');
+  assert.equal(caption3.includes('bizID'), false);
+  assert.equal(caption3.includes('#/accessDataFoco/newChange'), true);
+});
+
+test('perform 拒绝含 ${...} 的 upload / capture_text，并允许字面路径 capture_text', async () => {
+  const { state, deps } = makeHarness();
+  await runCommand('open', [START_URL], deps);
+  const uploadParam = {
+    id: 'upload_xml', action: 'upload',
+    target: { role: 'button', name: '选择文件' }, text: '选择文件',
+    file_css: 'div.t-upload input[type=file]', value: '${oss_file}',
+  };
+  await assert.rejects(
+    () => runCommand('perform', [JSON.stringify(uploadParam), '--confirm-danger'], deps),
+    (err) => err.code === 2 && /pipeline run --param/.test(err.message),
+  );
+  const captureParam = {
+    id: 'capture_detail', action: 'capture_text',
+    target: { css: '.t-dialog' }, text: '变更详情',
+    content_css: '.change-${detail}-body', save: 'change_detail', output: 'detail_preview',
+  };
+  await assert.rejects(
+    () => runCommand('perform', [JSON.stringify(captureParam), '--confirm-danger'], deps),
+    (err) => err.code === 2 && /pipeline run --param/.test(err.message),
+  );
+  const captureLiteral = { ...captureParam, content_css: '.change-detail-body', output: 'detail_preview_2' };
+  const out = await runCommand('perform', [JSON.stringify(captureLiteral), '--confirm-danger'], deps);
+  assert.equal(out.step.output, 'detail_preview_2');
+  assert.ok(state.calls.includes('innerText:css:.change-detail-body'));
 });

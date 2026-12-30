@@ -22,6 +22,7 @@ export function collectInteractiveElements() {
     'input:not([type=hidden])',
     'select',
     'textarea',
+    '.ant-select',
     '[role]',
     '[tabindex]:not([tabindex="-1"])',
     '[contenteditable=true]',
@@ -61,9 +62,49 @@ export function collectInteractiveElements() {
   const readInnerText = (el) => norm(el.innerText ?? el.textContent ?? '');
 
   const out = [];
+  const seenAntRoots = new Set();
   const nodes = Array.from(document.querySelectorAll(selector));
   for (const el of nodes) {
     if (!visible(el)) continue;
+
+    // antd 自定义下拉：以 .ant-select 根为单一条目，避免与内部 input[role=combobox] 重复。
+    const antRoot = (el.matches && el.matches('.ant-select'))
+      ? el : (el.closest ? el.closest('.ant-select') : null);
+    let antPlaceholder = '';
+    let customSelectRootCss = '';
+    let customSelect = false;
+    if (antRoot) {
+      const phEl = antRoot.querySelector('.ant-select-selection-placeholder');
+      if (phEl) {
+        antPlaceholder = norm(phEl.innerText ?? phEl.textContent ?? '');
+        customSelect = Boolean(antPlaceholder);
+        if (customSelect) {
+          if (seenAntRoots.has(antRoot)) continue;
+          seenAntRoots.add(antRoot);
+          const rootTestId = antRoot.getAttribute('data-testid') || '';
+          let candidate = '';
+          if (antRoot.id) {
+            candidate = '#' + escapeCss(antRoot.id);
+            try {
+              if (document.querySelectorAll(candidate).length !== 1) candidate = '';
+            } catch { candidate = ''; }
+          }
+          if (!candidate && rootTestId) {
+            candidate = '[data-testid="' + rootTestId.replace(/"/g, '\\"') + '"]';
+            try {
+              if (document.querySelectorAll(candidate).length !== 1) candidate = '';
+            } catch { candidate = ''; }
+          }
+          // :text-is() 是 Playwright 扩展 CSS，不能用 document.querySelectorAll 校验唯一性；
+          // 唯一性由 Node 侧 Playwright 与 buildSnapshot 的 target bucket 负责。
+          if (!candidate) {
+            const escapedPh = antPlaceholder.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            candidate = '.ant-select:has(.ant-select-selection-placeholder:text-is("' + escapedPh + '"))';
+          }
+          customSelectRootCss = candidate;
+        }
+      }
+    }
 
     const tag = el.tagName.toLowerCase();
     const id = el.id || '';
@@ -128,6 +169,9 @@ export function collectInteractiveElements() {
       disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
       options,
       css,
+      antPlaceholder,
+      customSelectRootCss,
+      customSelect,
     });
   }
   return out;
@@ -152,6 +196,7 @@ function uniqueStepId(base, used) {
 
 function suggestedActionFor(el) {
   const { role, tag } = el;
+  if (el.customSelect || el.antPlaceholder) return 'select_custom';
   if (role === 'button' || role === 'link') return 'click';
   if (role === 'textbox' || role === 'searchbox') return 'fill';
   if (role === 'combobox' || tag === 'select') return 'select';
@@ -160,13 +205,14 @@ function suggestedActionFor(el) {
 }
 
 function needsInputFor(action) {
-  if (action === 'fill' || action === 'type') return ['value'];
+  if (action === 'fill' || action === 'type' || action === 'select_custom') return ['value'];
   if (action === 'select') return ['values'];
   if (action === 'press') return ['key'];
   return [];
 }
 
 function baseTargetFor(el, label, placeholder) {
+  if (el.customSelect && el.customSelectRootCss) return { css: el.customSelectRootCss };
   if (label) {
     const raw = el.rawLabelText === undefined || el.rawLabelText === null
       ? label : String(el.rawLabelText);
@@ -200,9 +246,11 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
     const innerText = normalizeText(el.innerText);
 
     // Exact mirror of PlaywrightDriver.readText(target) for our suggestedTarget.
-    const suggestedTextAnchor = label
-      ? normalizeText(label)
-      : (placeholder ? normalizeText(placeholder) : innerText);
+    const suggestedTextAnchor = el.customSelect
+      ? normalizeText(el.antPlaceholder)
+      : (label
+        ? normalizeText(label)
+        : (placeholder ? normalizeText(placeholder) : innerText));
 
     if (!suggestedTextAnchor) {
       skipped.push({ index, tag: el.tag || '', reason: 'NO_TEXT_ANCHOR' });
@@ -297,6 +345,7 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
         action: suggestedAction,
         target: suggestedTarget,
         text: suggestedTextAnchor,
+        ...(suggestedAction === 'select_custom' ? { value: '' } : {}),
       }
       : null;
 
@@ -311,6 +360,9 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
       testId: el.testId || '',
       id: el.id || '',
       type: el.type || '',
+      antPlaceholder: el.antPlaceholder || '',
+      customSelectRootCss: el.customSelectRootCss || '',
+      customSelect: Boolean(el.customSelect),
       options: Array.isArray(el.options) ? el.options : [],
       disabled: Boolean(el.disabled),
       suggestedAction,

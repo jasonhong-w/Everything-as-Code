@@ -25,8 +25,12 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Driver } from './driver.js';
-import { DriverError, BackendUnavailableError } from '../errors.js';
+import {
+  DriverError, BackendUnavailableError, TextMismatchError, AmbiguousTargetError,
+  redactFilePath,
+} from '../errors.js';
 import { normalizeTarget, normalizeText, toOpenCliSelector, toOpenCliFlags } from '../locator.js';
+import { DEFAULT_ANTD_DROPDOWN } from '../schema.js';
 
 /** 位置 selector 为空时省略，只传语义 flag（--placeholder / --testid）。 */
 function selectorArgs(target) {
@@ -88,8 +92,190 @@ const CAPTURE_TEXTS_CODE = String.raw`async (page, arg) => {
   return { values: await locator.allInnerTexts() };
 }`;
 
+/** select_custom: 点开 antd 自定义下拉并按文字锚点精确点选唯一选项。 */
+export const SELECT_CUSTOM_CODE = String.raw`async (page, arg) => {
+  const normalize = (s) => String(s ?? '').trim().replace(/\s+/g, ' ');
+  const target = arg.target;
+  let trigger;
+  if (target.role) {
+    const opts = {};
+    if (target.name !== undefined) opts.name = target.name;
+    if (target.exact !== undefined) opts.exact = target.exact;
+    trigger = page.getByRole(target.role, opts);
+  } else if (target.label !== undefined) trigger = page.getByLabel(target.label, { exact: !!target.exact });
+  else if (target.text !== undefined) trigger = page.getByText(target.text, { exact: !!target.exact });
+  else if (target.placeholder !== undefined) trigger = page.getByPlaceholder(target.placeholder, { exact: !!target.exact });
+  else if (target.testid !== undefined) trigger = page.getByTestId(target.testid);
+  else if (target.css !== undefined) trigger = page.locator(target.css);
+  if (!trigger) return { ok: false, code: 'DRIVER', message: '不支持的 target' };
+  if (target.nth !== undefined) trigger = trigger.nth(target.nth);
+  await trigger.click();
+  const dropdown = arg.dropdown;
+  const container = page.locator(dropdown.container_css);
+  if (container && typeof container.first === 'function' && typeof container.first().waitFor === 'function') {
+    await container.first().waitFor({ state: 'visible' });
+  }
+  const items = container.locator(dropdown.item_css);
+  const texts = await items.allInnerTexts();
+  const expected = normalize(arg.value);
+  const hits = [];
+  texts.forEach((t, i) => { if (normalize(t) === expected) hits.push(i); });
+  if (hits.length === 0) {
+    return { ok: false, code: 'TEXT_MISMATCH', count: 0, value: expected, message: '未找到下拉选项: ' + expected };
+  }
+  if (hits.length > 1) {
+    return { ok: false, code: 'AMBIGUOUS', count: hits.length, value: expected, message: '下拉选项不唯一: ' + expected };
+  }
+  await items.nth(hits[0]).click();
+  return { ok: true, checked: [expected] };
+}`;
+
+/** check_by_values: 按静态表头定位列，扫描行并勾选匹配运行时值的复选框。 */
+export const CHECK_BY_VALUES_CODE = String.raw`async (page, arg) => {
+  const normalize = (s) => String(s ?? '').trim().replace(/\s+/g, ' ');
+  const headers = (await page.locator(arg.header_css).allInnerTexts()).map(normalize);
+  const expectedHeader = normalize(arg.value_header);
+  const idxs = [];
+  headers.forEach((h, i) => { if (h === expectedHeader) idxs.push(i); });
+  if (idxs.length === 0) {
+    return { ok: false, code: 'DRIVER', count: 0, message: '未找到列: ' + arg.value_header };
+  }
+  if (idxs.length > 1) {
+    return { ok: false, code: 'AMBIGUOUS', count: idxs.length, value: arg.value_header, message: '表头列不唯一: ' + arg.value_header };
+  }
+  const idx = idxs[0];
+  const row = arg.row;
+  let rowLoc;
+  if (row.role) {
+    const opts = {};
+    if (row.name !== undefined) opts.name = row.name;
+    if (row.exact !== undefined) opts.exact = row.exact;
+    rowLoc = page.getByRole(row.role, opts);
+  } else if (row.label !== undefined) rowLoc = page.getByLabel(row.label, { exact: !!row.exact });
+  else if (row.text !== undefined) rowLoc = page.getByText(row.text, { exact: !!row.exact });
+  else if (row.placeholder !== undefined) rowLoc = page.getByPlaceholder(row.placeholder, { exact: !!row.exact });
+  else if (row.testid !== undefined) rowLoc = page.getByTestId(row.testid);
+  else if (row.css !== undefined) rowLoc = page.locator(row.css);
+  if (!rowLoc) return { ok: false, code: 'DRIVER', message: '不支持的 row target' };
+  if (row.nth !== undefined) rowLoc = rowLoc.nth(row.nth);
+  let n = await rowLoc.count();
+  if (n === 0 && rowLoc.first && typeof rowLoc.first().waitFor === 'function') {
+    try { await rowLoc.first().waitFor({ state: 'attached' }); } catch {}
+    n = await rowLoc.count();
+  }
+  const rows = [];
+  for (let i = 0; i < n; i += 1) {
+    const cur = rowLoc.nth(i);
+    const cell = cur.locator('th, td, [role=gridcell]').nth(idx);
+    rows.push({ text: normalize(await cell.innerText()), checkbox: cur.locator(arg.checkbox_css) });
+  }
+  const checked = [];
+  for (const value of arg.values) {
+    if (arg.value_pattern && !new RegExp(arg.value_pattern).test(value)) {
+      return { ok: false, code: 'DRIVER', value, count: 0, message: '值不符合 value_pattern: ' + value };
+    }
+    const hits = rows.filter((r) => arg.contains ? r.text.includes(value) : r.text === value);
+    if (hits.length === 0) {
+      return { ok: false, code: 'TEXT_MISMATCH', value, count: 0, message: '未找到匹配行: ' + value };
+    }
+    if (hits.length > 1 && !arg.pick) {
+      return { ok: false, code: 'AMBIGUOUS', value, count: hits.length, message: '匹配行不唯一: ' + value };
+    }
+    const chosen = arg.pick === 'first' ? [hits[0]]
+      : arg.pick === 'last' ? [hits[hits.length - 1]]
+        : arg.pick === 'all' ? hits : [hits[0]];
+    for (const r of chosen) {
+      await r.checkbox.check();
+      checked.push(r.text);
+    }
+  }
+  return { ok: true, checked };
+}`;
+
+/** capture_text: 读取静态 content_css 或 target 的唯一元素可见文本。 */
+export const CAPTURE_TEXT_CODE = String.raw`async (page, arg) => {
+  const t = arg.target || {};
+  const opts = arg.exact !== undefined ? { exact: arg.exact } : {};
+  let locator;
+  if (arg.content_css !== undefined) locator = page.locator(arg.content_css);
+  else if (t.role) locator = page.getByRole(t.role, t.name !== undefined ? { ...opts, name: t.name } : opts);
+  else if (t.label !== undefined) locator = page.getByLabel(t.label, opts);
+  else if (t.text !== undefined) locator = page.getByText(t.text, opts);
+  else if (t.placeholder !== undefined) locator = page.getByPlaceholder(t.placeholder, opts);
+  else if (t.testid !== undefined) locator = page.getByTestId(t.testid);
+  else if (t.css !== undefined) locator = page.locator(t.css);
+  if (!locator) return { ok: false, code: 'DRIVER', message: '不支持的 capture_text target' };
+  let n = await locator.count();
+  if (n === 0 && locator.first && typeof locator.first().waitFor === 'function') {
+    try { await locator.first().waitFor({ state: 'attached' }); } catch {}
+    n = await locator.count();
+  }
+  if (n === 0) return { ok: false, code: 'NO_CONTENT', count: 0, message: '未找到 capture_text 内容' };
+  if (arg.content_css !== undefined) {
+    if (n > 1) return { ok: false, code: 'AMBIGUOUS', count: n, message: 'capture_text 内容不唯一' };
+    return { ok: true, text: await locator.innerText(), outputKey: arg.outputKey };
+  }
+  const texts = typeof locator.allInnerTexts === 'function'
+    ? await locator.allInnerTexts() : [await locator.innerText()];
+  return { ok: true, text: texts.join('\n'), outputKey: arg.outputKey };
+}`;
+
+/**
+ * upload（默认关闭）：仅在 PIPELINE_OPENCLI_UPLOAD=1 且路径命中白名单时，
+ * 由 _upload 通过 run-code 调用；语法保持可编译供单测校验。
+ */
+export const UPLOAD_FILE_CODE = String.raw`async (page, arg) => {
+  if (!arg.file_css || !arg.file) return { ok: false, code: 'DRIVER', message: '缺少 file_css 或 file' };
+  const locator = page.locator(arg.file_css);
+  let n = await locator.count();
+  if (n === 0 && locator.first && typeof locator.first().waitFor === 'function') {
+    try { await locator.first().waitFor({ state: 'attached' }); } catch {}
+    n = await locator.count();
+  }
+  if (n === 0) return { ok: false, code: 'NO_CONTENT', count: 0, message: '未找到文件输入控件' };
+  if (n > 1) return { ok: false, code: 'AMBIGUOUS', count: n, message: '文件输入控件不唯一' };
+  await locator.setInputFiles(arg.file);
+  return { ok: true, uploaded: true };
+}`;
+
+function isUploadPathAllowed(raw) {
+  const configured = String(process.env.PIPELINE_OPENCLI_UPLOAD_PATHS ?? '').trim();
+  const prefixes = configured ? configured.split(',').map((s) => s.trim()).filter(Boolean)
+    : ['/tmp/opencode/'];
+  const file = String(raw ?? '');
+  return prefixes.some((prefix) => file.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`));
+}
+
 /** currentUrl: 读取 location.href。 */
 const CURRENT_URL_CODE = String.raw`async (page) => ({ url: location.href })`;
+
+/** 解析 run-code 信封；缺失结果时按“不支持”处理，触发 auto 后端干净回退。 */
+function parseRunCodeResult(data, action) {
+  let payload = data;
+  if (payload && typeof payload === 'object' && 'result' in payload) payload = payload.result;
+  if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) {
+    throw new DriverError(`opencli 不支持 ${action}（run-code 未返回结果）`, {
+      errorCode: 'UNSUPPORTED',
+    });
+  }
+  return payload;
+}
+
+/** 将 run-code 返回的语义错误码映射为统一的 PipelineError 子类。 */
+function throwRunCodeError(payload, step) {
+  const details = { stepId: step?.id, seq: step?.seq, count: payload.count, value: payload.value };
+  if (payload.code === 'TEXT_MISMATCH') {
+    throw new TextMismatchError(payload.message || '文字不匹配', {
+      ...details, expected: payload.value, actual: '(no match)',
+    });
+  }
+  if (payload.code === 'AMBIGUOUS') {
+    throw new AmbiguousTargetError(payload.message || '目标不唯一', details);
+  }
+  throw new DriverError(payload.message || 'opencli run-code 失败', {
+    ...details, errorCode: payload.code,
+  });
+}
 
 /** 从 capture 的 run-code data 中提取文本数组。 */
 function parseCapturePayload(data) {
@@ -305,6 +491,64 @@ export class OpenCliDriver extends Driver {
   }
   async _check(step) { return this._run(['check', ...selectorArgs(step.target)]); }
   async _uncheck(step) { return this._run(['uncheck', ...selectorArgs(step.target)]); }
+  async _select_custom(step) {
+    const arg = {
+      target: step.target,
+      value: step.value,
+      dropdown: step.dropdown ?? DEFAULT_ANTD_DROPDOWN,
+    };
+    const data = await this._run(['run-code', SELECT_CUSTOM_CODE, '--arg', JSON.stringify(arg)]);
+    const payload = parseRunCodeResult(data, 'select_custom');
+    if (payload.ok === false) throwRunCodeError(payload, step);
+    return payload;
+  }
+
+  async _check_by_values(step) {
+    const m = step.match;
+    const arg = {
+      row: m.row,
+      value_header: m.value_header,
+      header_css: m.header_css,
+      checkbox_css: m.checkbox_css,
+      pick: m.pick,
+      contains: Boolean(m.contains),
+      value_pattern: m.value_pattern,
+      values: step.match_values,
+    };
+    const data = await this._run(['run-code', CHECK_BY_VALUES_CODE, '--arg', JSON.stringify(arg)]);
+    const payload = parseRunCodeResult(data, 'check_by_values');
+    if (payload.ok === false) throwRunCodeError(payload, step);
+    return payload;
+  }
+
+  async _capture_text(step) {
+    const outputKey = step.output ?? step.save;
+    const arg = { target: step.target, content_css: step.content_css, outputKey };
+    const data = await this._run(['run-code', CAPTURE_TEXT_CODE, '--arg', JSON.stringify(arg)]);
+    const payload = parseRunCodeResult(data, 'capture_text');
+    if (payload.ok === false) throwRunCodeError(payload, step);
+    return { text: String(payload.text ?? ''), outputKey: payload.outputKey ?? outputKey };
+  }
+
+  /** 默认在任何 _run/写操作前拒绝 upload，触发 auto 干净整体回退。 */
+  async _upload(step) {
+    const details = { stepId: step.id, seq: step.seq };
+    const file = String(step.value ?? '');
+    if (process.env.PIPELINE_OPENCLI_UPLOAD !== '1' || !isUploadPathAllowed(file)) {
+      throw new DriverError(
+        'opencli 不支持 upload（无官方文件上传命令且 run-code 宿主机文件路径不可验证）',
+        { ...details, errorCode: 'UNSUPPORTED' },
+      );
+    }
+    const data = await this._run([
+      'run-code', UPLOAD_FILE_CODE, '--arg',
+      JSON.stringify({ file_css: step.file_css, file }),
+    ]);
+    const payload = parseRunCodeResult(data, 'upload');
+    if (payload.ok === false) throwRunCodeError(payload, step);
+    return payload;
+  }
+
   async _press(step) { return this._run(['keys', String(step.key)]); }
   async _hover(step) { return this._run(['hover', ...selectorArgs(step.target)]); }
 
@@ -314,9 +558,14 @@ export class OpenCliDriver extends Driver {
       stepId: step.id,
       seq: step.seq,
       target: step.target,
-      value: step.value,
+      value: step.action === 'upload' ? redactFilePath(step.value) : step.value,
       values: step.values,
       key: step.key,
+      match: step.match,
+      match_values: step.match_values,
+      ...(step.action === 'upload' ? { file_css: step.file_css } : {}),
+      ...(step.action === 'capture_text'
+        ? { content_css: step.content_css, outputKey: step.output ?? step.save } : {}),
     });
     return super.perform(step);
   }

@@ -10,6 +10,10 @@
 
 import { Driver } from './driver.js';
 import { toPlaywrightLocator, normalizeText } from '../locator.js';
+import { selectCustomOption } from '../actions/select-custom.js';
+import {
+  TextMismatchError, AmbiguousTargetError, DriverError, redactFilePath,
+} from '../errors.js';
 
 const DEFAULT_WAIT_MS = 3000;
 const URL_POLL_MS = 100;
@@ -207,6 +211,139 @@ export class PlaywrightDriver extends Driver {
     return toPlaywrightLocator(this.page, step.target).selectOption(values);
   }
 
+  async _select_custom(step) {
+    return selectCustomOption(this.page, step, step.dropdown);
+  }
+
+  /** 按运行时值集合在静态表头列中扫描行并勾选复选框。 */
+  async _check_by_values(step) {
+    const m = step.match;
+    const details = { stepId: step.id, seq: step.seq };
+    const headerTexts = await this.page.locator(m.header_css).allInnerTexts();
+    const headers = headerTexts.map(normalizeText);
+    const expectedHeader = normalizeText(m.value_header);
+    const idxs = [];
+    headers.forEach((h, i) => { if (h === expectedHeader) idxs.push(i); });
+    if (idxs.length === 0) {
+      throw new DriverError(`未找到列: ${m.value_header}`, {
+        ...details, expected: m.value_header, actual: headers.join(' | ') || '(无表头)',
+      });
+    }
+    if (idxs.length > 1) {
+      throw new AmbiguousTargetError(`列 "${m.value_header}" 在 ${m.header_css} 中重复出现 ${idxs.length} 次`, {
+        ...details, count: idxs.length, expected: m.value_header,
+      });
+    }
+    const idx = idxs[0];
+    const rowLoc = toPlaywrightLocator(this.page, m.row);
+    let n = await rowLoc.count();
+    if (n === 0) await this._waitForLocator(rowLoc, 'attached');
+    n = await rowLoc.count();
+    const rows = [];
+    for (let i = 0; i < n; i += 1) {
+      const row = rowLoc.nth(i);
+      const cell = row.locator('th, td, [role=gridcell]').nth(idx);
+      rows.push({
+        text: normalizeText(await cell.innerText()),
+        checkbox: row.locator(m.checkbox_css),
+      });
+    }
+
+    for (const value of step.match_values) {
+      if (m.value_pattern && !new RegExp(m.value_pattern).test(value)) {
+        throw new DriverError(`值不符合 value_pattern: ${value} (${step.id})`,
+          { ...details, value, expected: m.value_pattern });
+      }
+      const hits = rows.filter((r) => (m.contains ? r.text.includes(value) : r.text === value));
+      if (hits.length === 0) {
+        throw new TextMismatchError(`未找到匹配行 (${step.id}): 期望 "${value}"，实际 "(no row)"`,
+          { ...details, expected: value, actual: '(no row)' });
+      }
+      if (hits.length > 1 && !m.pick) {
+        throw new AmbiguousTargetError(`值 "${value}" 命中 ${hits.length} 行 (${step.id})，需指定 pick`,
+          { ...details, count: hits.length, value });
+      }
+      const chosen = m.pick === 'first' ? [hits[0]]
+        : m.pick === 'last' ? [hits.at(-1)]
+          : m.pick === 'all' ? hits
+            : [hits[0]];
+      for (const row of chosen) await row.checkbox.check();
+    }
+    return { checked: step.match_values.length };
+  }
+
+  /**
+   * capture_text: content_css 要求唯一；缺省时读取 target 全部匹配文本并以 \n 连接。
+   * 绝不写正文进 actionLog。
+   */
+  async _capture_text(step) {
+    if (!this.page) await this.init();
+    const details = { stepId: step.id, seq: step.seq };
+    const locator = step.content_css !== undefined
+      ? this.page.locator(step.content_css)
+      : toPlaywrightLocator(this.page, step.target);
+    let count = await locator.count();
+    if (count === 0) {
+      await this._waitForLocator(locator, 'attached');
+      count = await locator.count();
+    }
+    if (count === 0) {
+      throw new DriverError(`capture_text 未找到内容 (${step.id})`, details);
+    }
+    if (step.content_css !== undefined) {
+      if (count > 1) {
+        throw new AmbiguousTargetError(
+          `capture_text 内容不唯一 (${step.id})：命中 ${count} 个元素`,
+          { ...details, count },
+        );
+      }
+      // SPA 正文常「先挂载元素、后异步填充文字」：等待 innerText 非空，
+      // 避免把空壳读成空输出；等待预算受 waitTimeout 约束，超时返回当前文本。
+      const deadline = Date.now() + Math.max(0, this.waitTimeout);
+      let text = await locator.innerText();
+      while (!text.trim() && this.waitTimeout > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+        text = await locator.innerText();
+      }
+      return { text, outputKey: step.output ?? step.save };
+    }
+    const texts = typeof locator.allInnerTexts === 'function'
+      ? await locator.allInnerTexts() : [await locator.innerText()];
+    return { text: texts.join('\n'), outputKey: step.output ?? step.save };
+  }
+
+  /** upload: 通过静态 file_css 指向唯一 input[type=file] 执行 setInputFiles。 */
+  async _upload(step) {
+    if (!this.page) await this.init();
+    const details = { stepId: step.id, seq: step.seq };
+    const locator = this.page.locator(step.file_css);
+    if (typeof locator.setInputFiles !== 'function') {
+      throw new DriverError('playwright 不支持 upload（locator.setInputFiles 不可用）',
+        { ...details, errorCode: 'UNSUPPORTED' });
+    }
+    let count = await locator.count();
+    if (count === 0) {
+      await this._waitForLocator(locator, 'attached');
+      count = await locator.count();
+    }
+    if (count === 0) {
+      throw new DriverError(`upload 未找到文件输入控件 (${step.id}): ${step.file_css}`, details);
+    }
+    if (count > 1) {
+      throw new AmbiguousTargetError(
+        `upload 文件输入控件不唯一 (${step.id})：命中 ${count} 个元素`,
+        { ...details, count },
+      );
+    }
+    try {
+      await locator.setInputFiles(String(step.value));
+    } catch (err) {
+      const reason = redactFilePath(err?.message ?? String(err));
+      throw new DriverError(`upload 失败 (${step.id}): ${reason}`, { ...details, cause: reason });
+    }
+    return { uploaded: true };
+  }
+
   async _check(step) { return toPlaywrightLocator(this.page, step.target).check(); }
   async _uncheck(step) { return toPlaywrightLocator(this.page, step.target).uncheck(); }
   async _press(step) { return this.page.keyboard.press(String(step.key)); }
@@ -218,9 +355,14 @@ export class PlaywrightDriver extends Driver {
       stepId: step.id,
       seq: step.seq,
       target: step.target,
-      value: step.value,
+      value: step.action === 'upload' ? redactFilePath(step.value) : step.value,
       values: step.values,
       key: step.key,
+      match: step.match,
+      match_values: step.match_values,
+      ...(step.action === 'upload' ? { file_css: step.file_css } : {}),
+      ...(step.action === 'capture_text'
+        ? { content_css: step.content_css, outputKey: step.output ?? step.save } : {}),
     });
     const result = await super.perform(step);
     // 动作后等待 SPA 异步请求与局部渲染落定，避免下一步读取到旧页面状态。
