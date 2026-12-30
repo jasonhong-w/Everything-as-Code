@@ -1,4 +1,6 @@
-# action-pipeline
+# Everything-as-Code
+
+> Anything-as-Pipeline
 
 Represent Web/GUI operations as **stable, unambiguous** YAML pipelines (web first). Built on Playwright; it tries
 [opencli](https://github.com/jackwener/opencli) first and **falls back as a whole** to playwright + semantic locators when opencli is unavailable.
