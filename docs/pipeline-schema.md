@@ -1,10 +1,10 @@
-# Pipeline Schema（v1）
+# Pipeline Schema (v1)
 
-## 顶层结构
+## Top-level structure
 
 ```yaml
 version: 1
-name: "登录示例"
+name: "Login example"
 config:
   backend: auto            # auto | opencli | playwright
   ai_review: auto          # auto | on | off
@@ -16,62 +16,62 @@ steps:
     url: "file:///path/to/site.html"
   - id: fill_email
     action: fill
-    target: { label: "邮箱" }
-    text: "邮箱"
+    target: { label: "Email" }
+    text: "Email"
     value: "user@example.com"
   - id: click_login
     action: click
-    target: { role: button, name: "登录", exact: true }
-    text: "登录"
+    target: { role: button, name: "Login", exact: true }
+    text: "Login"
 ```
 
-严格字段白名单：未知顶层字段、未知 action、未知 step 字段、未知 target 键、缺必填、重复 id、定位器不具体，
-均在**编译期**报 `CompileError`（退出码 2）。导航步禁止 `text`/`target`；交互步必须同时有 `target` 与 `text`。
+Strict field allowlist: unknown top-level fields, unknown actions, unknown step fields, unknown target keys, missing required fields, duplicate ids, and non-specific locators
+all raise `CompileError` at **compile time** (exit code 2). Navigation steps forbid `text`/`target`; interactive steps must have both `target` and `text`.
 
-## 顶层字段
+## Top-level fields
 
-| 字段 | 类型 | 必填 | 说明 |
+| Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `version` | number | 是 | 必须为 `1` |
-| `name` | string | 是 | 流水线名，用于默认 plan 文件名 |
-| `config` | object | 否 | 见下表，缺省值如下 |
-| `params` | object | 否 | 流水线输入参数声明，见下表 |
-| `steps` | array | 是 | 步骤列表 |
+| `version` | number | yes | must be `1` |
+| `name` | string | yes | pipeline name, used for the default plan filename |
+| `config` | object | no | see table below for defaults |
+| `params` | object | no | pipeline input parameter declarations, see table below |
+| `steps` | array | yes | list of steps |
 
 ### config
 
-| 字段 | 默认值 | 取值 | 说明 |
+| Field | Default | Values | Description |
 | --- | --- | --- | --- |
-| `backend` | `auto` | auto/opencli/playwright | 后端选择 |
-| `ai_review` | `auto` | auto/on/off | AI 复核模式（仅 playwright 生效） |
-| `fail_open` | `false` | boolean | LLM 复核调用失败是否放行 |
-| `session` | `pipeline` | string | opencli `--session` 名 |
+| `backend` | `auto` | auto/opencli/playwright | backend selection |
+| `ai_review` | `auto` | auto/on/off | AI review mode (playwright only) |
+| `fail_open` | `false` | boolean | whether to allow through when the LLM review call fails |
+| `session` | `pipeline` | string | opencli `--session` name |
 
-### params：输入参数声明
+### params: input parameter declarations
 
-只声明参数的**类型/必填/默认值/描述**，不写运行时值；声明固化进 plan 与 checksum，运行时传入的值绝不进 plan/checksum。
+Declares only each parameter's **type / required / default / description**, never runtime values; declarations are baked into the plan and checksum, while runtime values never enter the plan/checksum.
 
 ```yaml
 params:
   ips:
-    type: array             # string（默认）或 array
-    required: true          # 无 default 且运行期缺值时在 driver 启动前报 CompileError（2）
-    description: "目标主机列表"
+    type: array             # string (default) or array
+    required: true          # CompileError (2) before driver init if no default and no runtime value
+    description: "Target hosts"
   label:
     type: string
-    default: "example"      # 可选，与声明类型一致
+    default: "example"      # optional, must match the declared type
 ```
 
-| 字段 | 默认值 | 取值 | 说明 |
+| Field | Default | Values | Description |
 | --- | --- | --- | --- |
-| `type` | `string` | string / array | 参数类型 |
-| `required` | `false` | boolean | 是否必填（有 `default` 时由默认值满足） |
-| `default` | — | 与 `type` 一致 | 缺省值；`type: array` 时为字符串数组 |
-| `description` | — | string | 参数说明 |
+| `type` | `string` | string / array | parameter type |
+| `required` | `false` | boolean | whether required (satisfied by `default` if present) |
+| `default` | — | matches `type` | default value; array of strings for `type: array` |
+| `description` | — | string | parameter description |
 
-参数名须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，且不得与任何 `capture.save` 同名（防静默遮蔽）。声明后可直接在 `value`/`values[]`/`url` 中用 `${name}` / `${name[index]}` 引用，插件从 `beforeRun` 起即可在 `ctx.vars` 读到解析后的值。
+Parameter names must match `^[A-Za-z_][A-Za-z0-9_]*$` and must not collide with any `capture.save` name (to prevent silent shadowing). Once declared, they can be referenced in `value`/`values[]`/`url` as `${name}` / `${name[index]}`; plugins can read resolved values from `ctx.vars` starting at `beforeRun`.
 
-运行期值来源优先级（高 → 低）：`capture.save` > `--param` > `--params-file` > `PIPELINE_PARAMS` > `params.<name>.default` > 未定义（运行期 `resolveStep` 抛 `DriverError`）。
+Runtime value source priority (high → low): `capture.save` > `--param` > `--params-file` > `PIPELINE_PARAMS` > `params.<name>.default` > undefined (`resolveStep` throws `DriverError` at runtime).
 
 ```bash
 node src/cli.js run pipeline.yaml --backend playwright --ai-review off \
@@ -80,113 +80,113 @@ node src/cli.js run pipeline.yaml --params-file ./params.yaml
 PIPELINE_PARAMS='{"ips":["10.0.0.1","10.0.0.2"]}' node src/cli.js run pipeline.yaml
 ```
 
-`--param` 可重复并按第一个 `=` 切分；`type: array` 时字符串按英文逗号分割去空白，重复传入追加；`type: string` 时数组按逗号连接。`--params-file` 支持 JSON 或 YAML 对象映射，`PIPELINE_PARAMS` 支持 JSON 字符串或文件路径。未知参数名、非法 `--param`、非法文件均报 `CompileError`（2）。
+`--param` may be repeated and is split on the first `=`; for `type: array`, strings are split on ASCII commas with whitespace trimmed and repeated flags append; for `type: string`, arrays are joined with commas. `--params-file` accepts a JSON or YAML object mapping, and `PIPELINE_PARAMS` accepts a JSON string or a file path. Unknown parameter names, malformed `--param`, and invalid files all raise `CompileError` (2).
 
-## 动作表
+## Action table
 
-| action | 别名 | 导航/交互 | 需要字段 | 禁止字段 |
+| action | Alias | Navigation / interactive | Required fields | Forbidden fields |
 | --- | --- | --- | --- | --- |
-| `open` | `goto` | 导航 | `url` | `text`, `target`, `value`, `values`, `key` |
-| `click` | — | 交互 | `target`, `text` | `url`, `value`, `values`, `key` |
-| `fill` | — | 交互 | `target`, `text`, `value` | `url`, `values`, `key` |
-| `type` | — | 交互 | `target`, `text`, `value` | 同上 |
-| `select` | — | 交互 | `target`, `text`, `value` 或 `values[]` | 同上 |
-| `check` | — | 交互 | `target`, `text` | `url`, `value`, `values`, `key` |
-| `uncheck` | — | 交互 | `target`, `text` | 同上 |
-| `press` | — | 交互 | `target`, `text`, `key` | `url`, `value`, `values` |
-| `hover` | — | 交互 | `target`, `text` | `url`, `value`, `values`, `key` |
-| `capture` | — | 交互 | `target`, `text`, `save`；可选 `take` | `url`, `value`, `values`, `key` |
+| `open` | `goto` | navigation | `url` | `text`, `target`, `value`, `values`, `key` |
+| `click` | — | interactive | `target`, `text` | `url`, `value`, `values`, `key` |
+| `fill` | — | interactive | `target`, `text`, `value` | `url`, `values`, `key` |
+| `type` | — | interactive | `target`, `text`, `value` | same as above |
+| `select` | — | interactive | `target`, `text`, `value` or `values[]` | same as above |
+| `check` | — | interactive | `target`, `text` | `url`, `value`, `values`, `key` |
+| `uncheck` | — | interactive | `target`, `text` | same as above |
+| `press` | — | interactive | `target`, `text`, `key` | `url`, `value`, `values` |
+| `hover` | — | interactive | `target`, `text` | `url`, `value`, `values`, `key` |
+| `capture` | — | interactive | `target`, `text`, `save`; optional `take` | `url`, `value`, `values`, `key` |
 
-拖动（drag）暂不支持。`text` 编译期会经 `normalizeText`（trim + 折叠连续空白）固化进 plan。
+Drag actions are not supported for now. At compile time `text` is normalized with `normalizeText` (trim + collapse consecutive whitespace) and baked into the plan.
 
-### `capture`：跨步动态取值
+### `capture`: dynamic cross-step values
 
-读取 `target` 匹配到的**所有**元素的可见文本，用 IPv4 正则提取地址、逐段校验 0-255、去重保序后存入变量：
+Reads the visible text of **all** elements matching `target`, extracts IPv4 addresses with a regex, validates each octet in 0-255, deduplicates while preserving order, and stores the result in a variable:
 
-| 字段 | 必填 | 说明 |
+| Field | Required | Description |
 | --- | --- | --- |
-| `save` | 是 | 变量名，须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`；先定义后使用 |
-| `take` | 否 | 正整数，只保留前 N 个 IP |
+| `save` | yes | variable name matching `^[A-Za-z_][A-Za-z0-9_]*$`; define before use |
+| `take` | no | positive integer, keep only the first N IPs |
 
-`capture` 与其他交互步一样执行文字锚点比对与 AI 复核，但允许 `count(target) > 1`（不报 `AmbiguousTargetError`）；未捕获到 IPv4 时抛 `DriverError`。
+`capture` performs the same text-anchor check and AI review as other interactive steps, but allows `count(target) > 1` (no `AmbiguousTargetError`); if no IPv4 address is captured, it throws `DriverError`.
 
-### 变量插值
+### Variable interpolation
 
-在 `value`、`values[]`、`url` 中可引用由 `params` 声明或前面 `capture` 步 `save` 的变量：
+In `value`, `values[]`, and `url` you can reference variables declared in `params` or saved by an earlier `capture` step:
 
-- `${name}`：数组按英文逗号 `,` 连接为字符串（如 `${ips}` → `10.0.0.1,10.0.0.2`）；
-- `${name[index]}`：0 基单个元素（如 `${ips[0]}` → `10.0.0.1`）。
+- `${name}`: arrays are joined into a string with an ASCII comma `,` (e.g. `${ips}` → `10.0.0.1,10.0.0.2`);
+- `${name[index]}`: 0-based single element (e.g. `${ips[0]}` → `10.0.0.1`).
 
-**只解析 `value` / `values[]` / `url`；绝不解析 `text`/`target`**（防止显示文字锚点漂移，`text` 中出现 `${` 视为编译/校验错误）。编译期按步骤顺序静态检查：变量必须先由 `params` 声明或 `capture.save` 定义，未定义变量 → `CompileError` / 校验规则 `E_UNDEFINED_VAR`（退出码 2）；`${name[index]}` 的 index 必须是非负整数。执行期未定义变量或索引越界 → `DriverError`（退出码 1，带 step id）。
+**Only `value` / `values[]` / `url` are interpolated; `text`/`target` never are** (to prevent displayed-text anchor drift; `${` in `text` is a compile/validation error). A static check runs at compile time in step order: variables must first be declared in `params` or defined by `capture.save`; an undefined variable → `CompileError` / validation rule `E_UNDEFINED_VAR` (exit code 2); the index in `${name[index]}` must be a non-negative integer. At runtime, an undefined variable or out-of-range index → `DriverError` (exit code 1, with step id).
 
-## target 语义定位器
+## `target` semantic locators
 
-结构化对象，允许键（同时是规范化输出顺序）：
+A structured object with allowed keys (also the normalized output order):
 
-| 键 | 类型 | 含义 |
+| Key | Type | Meaning |
 | --- | --- | --- |
-| `role` | string | ARIA role，如 `button` |
-| `name` | string | 可访问名称（配合 `role`） |
-| `exact` | boolean | 精确匹配 |
-| `label` | string | 关联 `<label>` 文字 |
-| `text` | string | 可见文字 |
-| `placeholder` | string | 占位文字 |
+| `role` | string | ARIA role, e.g. `button` |
+| `name` | string | accessible name (with `role`) |
+| `exact` | boolean | exact match |
+| `label` | string | associated `<label>` text |
+| `text` | string | visible text |
+| `placeholder` | string | placeholder text |
 | `testid` | string | data-testid |
-| `css` | string | CSS 选择器 |
-| `nth` | 0 基整数 | 第 n 个匹配（用于消除歧义） |
+| `css` | string | CSS selector |
+| `nth` | 0-based integer | nth match (for disambiguation) |
 
-至少需要一个语义维度：`role` / `label` / `text` / `placeholder` / `testid` / `css`（`name` 仅是 `role` 的修饰）。
+At least one semantic dimension is required: `role` / `label` / `text` / `placeholder` / `testid` / `css` (`name` is only a modifier of `role`).
 
-也接受字符串简写，编译期解析成结构化对象：
+String shorthand is also accepted and parsed into a structured object at compile time:
 
-- `role=button[name="登录"][exact]` → `{role:button, name:"登录", exact:true}`
-- `label="邮箱"` → `{label:"邮箱"}`
-- `text="登录"` → `{text:"登录"}`
+- `role=button[name="Login"][exact]` → `{role:button, name:"Login", exact:true}`
+- `label="Email"` → `{label:"Email"}`
+- `text="Login"` → `{text:"Login"}`
 
-同一套 target 同时驱动两个后端：
+The same target drives both backends:
 
-- opencli v2.1.0：`toOpenCliSelector()` 仅生成 `role=...` / `label=...` / `text=...`（以及原始 CSS），
-  `exact` 内嵌为 `[exact]`；`placeholder` / `testid` 由 `toOpenCliFlags()` 生成 `--placeholder` / `--testid`
-  flag，`nth` 为 `--nth N`（官方未声明 `--exact`）。
-- playwright：`toPlaywrightLocator()` 生成 `getByRole/getByLabel/getByText/getByPlaceholder/getByTestId/locator`。
+- opencli v2.1.0: `toOpenCliSelector()` emits only `role=...` / `label=...` / `text=...` (plus raw CSS),
+  `exact` embedded as `[exact]`; `placeholder` / `testid` become `--placeholder` / `--testid` flags via `toOpenCliFlags()`,
+  and `nth` becomes `--nth N` (no official `--exact` flag).
+- playwright: `toPlaywrightLocator()` generates `getByRole/getByLabel/getByText/getByPlaceholder/getByTestId/locator`.
 
-## 文字锚点规则
+## Text-anchor rules
 
-`text` 是**显示文字**锚点：
+`text` is a **displayed-text** anchor:
 
-- 按钮 / 链接：可见 `innerText`（opencli 侧为 `get text` 信封的 `data.value`）；
-- 表单控件：关联 label 文字（`<label for>` / 包裹 label / `aria-label` / `aria-labelledby`）或 placeholder
-  （两后端执行相同规则；opencli 侧通过 `run-code` 读取，返回 `data.result`）。
+- Button / link: visible `innerText` (`data.value` of the `get text` envelope on the opencli side);
+- Form control: associated label text (`<label for>` / wrapping label / `aria-label` / `aria-labelledby`) or placeholder
+  (both backends apply the same rules; on the opencli side this is read via `run-code`, returning `data.result`).
 
-执行期 `readText(target)` 的结果经 `normalizeText` 后与 `step.text` **精确比对**，不一致 → `TextMismatchError`。
-唯一性由 `count(target)` 保证：opencli 用信封 `matches_n`，playwright 用 `locator.count()`。
+At runtime, the result of `readText(target)` is normalized with `normalizeText` and **compared exactly** against `step.text`; a mismatch → `TextMismatchError`.
+Uniqueness is ensured by `count(target)`: opencli uses the envelope's `matches_n`, playwright uses `locator.count()`.
 
-## plan JSON 结构
+## plan JSON structure
 
 ```json
 {
   "version": 1,
-  "name": "登录示例",
+  "name": "Login example",
   "source": "examples/login.yaml",
   "config": {"backend":"auto","ai_review":"auto","fail_open":false,"session":"pipeline"},
   "steps": [
     {"seq":0,"id":"open_page","action":"open","url":"file:///..."},
-    {"seq":1,"id":"fill_email","action":"fill","target":{"label":"邮箱"},"text":"邮箱","value":"user@example.com"}
+    {"seq":1,"id":"fill_email","action":"fill","target":{"label":"Email"},"text":"Email","value":"user@example.com"}
   ],
   "checksum": "<sha256 of stableStringify(plan without checksum)>"
 }
 ```
 
-字段顺序固定（对象键递归排序），`seq` 为 0 基序号，`checksum` 覆盖除自身外的全部内容。
+Field order is fixed (object keys recursively sorted), `seq` is a 0-based index, and `checksum` covers everything except itself.
 
-执行结果（`run --json` / `printHuman`）包含 `finalUrl: string|null`：关闭 driver 前通过 `driver.currentUrl()` 读取的最终页面 URL；读取失败或 driver 为空时为 `null`（人类输出显示 `页面 URL: (无)`）。
+Execution results (`run --json` / `printHuman`) include `finalUrl: string|null`: the final page URL read via `driver.currentUrl()` before closing the driver; `null` when the read fails or the driver is absent (printed as `页面 URL: (无)` in human output; verbatim runtime output string).
 
-## “稳定无歧义”的定义
+## Definition of "stable and unambiguous"
 
-1. **稳定**：归一化 + 固定字段顺序 + sha256 checksum，`assertPlanIntegrity()` 可检测篡改。
-2. **无歧义**：语义定位器（非易变坐标）、执行期 `count()` 唯一性检查（>1 且无 `nth` 报错）。
-3. **防漂移**：文字锚点精确比对，显示文字变化即中断。
+1. **Stable**: normalization + fixed field order + sha256 checksum; `assertPlanIntegrity()` detects tampering.
+2. **Unambiguous**: semantic locators (not volatile coordinates) plus a runtime `count()` uniqueness check (error when >1 and no `nth`).
+3. **Drift-resistant**: exact text-anchor comparison; any displayed-text change interrupts execution.
 
-## 运行产物
+## Runtime artifacts
 
-编译默认写 `artifacts/<name>.plan.json`；opencli 截图写 `artifacts/screenshots/`；均被 `.gitignore` 忽略。
+Compilation writes `artifacts/<name>.plan.json` by default; opencli screenshots are written to `artifacts/screenshots/`; both are ignored by `.gitignore`.
