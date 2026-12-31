@@ -52,7 +52,7 @@ test('VALIDATE_RULES covers all error and warning codes', () => {
     'E_EMPTY_STEPS', 'E_FIRST_STEP_NOT_OPEN',
     'W_ROLE_NAME_TEXT_DIFFERS', 'W_NTH_USED', 'W_CSS_TARGET',
     'W_INEFFECTIVE_EXACT', 'W_PRESS_TARGET_IGNORED', 'W_STEP_ID_STYLE',
-    'W_NO_INTERACTIVE_STEPS',
+    'W_NO_INTERACTIVE_STEPS', 'W_NO_TEXT_ANCHOR',
   ]) {
     assert.equal(typeof VALIDATE_RULES[code], 'string');
     assert.ok(VALIDATE_RULES[code].length > 0);
@@ -254,3 +254,80 @@ function existsArtifacts() {
     return '';
   }
 }
+
+const ANCHOR_FREE = `
+version: 1
+name: 锚点豁免示例
+steps:
+  - { id: open_page, action: open, url: "file:///tmp/site.html" }
+  - { id: fill_item_name, action: fill, target: { css: 'input[name="list[0].name"]' }, anchor: none, value: "powerapp" }
+`;
+
+test('anchor: none -> W_NO_TEXT_ANCHOR 软警告，ok:true 且无错误', () => {
+  const rep = validateYaml(ANCHOR_FREE);
+  assert.equal(rep.ok, true, formatReport(rep));
+  assert.deepEqual(rep.errors, []);
+  const w = rep.warnings.find((d) => d.rule === 'W_NO_TEXT_ANCHOR');
+  assert.ok(w);
+  assert.equal(w.severity, 'warning');
+  assert.equal(w.code, 0);
+  assert.equal(w.exitCode, 0);
+  assert.equal(w.path, 'steps[1].anchor');
+  assert.equal(w.stepId, 'fill_item_name');
+  assert.equal(w.seq, 1);
+  assert.equal(w.field, 'anchor');
+  assert.match(w.hint, /readText/);
+  assert.match(w.hint, /count/);
+});
+
+test('anchor: none 不触发 E_TEXT_ANCHOR_CONFLICT / W_ROLE_NAME_TEXT_DIFFERS，其他软警告仍生效', () => {
+  const semantic = `
+version: 1
+name: 语义目标豁免
+steps:
+  - { id: open_page, action: open, url: "file:///tmp/site.html" }
+  - { id: click_target, action: click, target: { label: "邮箱" }, anchor: none }
+  - { id: click_role, action: click, target: { role: button, name: "登录" }, anchor: none }
+`;
+  const rep = validateYaml(semantic);
+  assert.equal(rep.ok, true, formatReport(rep));
+  const rules = rep.warnings.map((d) => d.rule);
+  assert.equal(rules.includes('E_TEXT_ANCHOR_CONFLICT'), false);
+  assert.equal(rules.includes('W_ROLE_NAME_TEXT_DIFFERS'), false);
+  assert.equal(rules.filter((r) => r === 'W_NO_TEXT_ANCHOR').length, 2);
+
+  const other = `
+version: 1
+name: 其他警告
+steps:
+  - { id: open_page, action: open, url: "file:///tmp/site.html" }
+  - { id: fill_item, action: fill, target: { css: "#x", exact: true, nth: 0 }, anchor: none, value: "v" }
+`;
+  const rep2 = validateYaml(other);
+  assert.equal(rep2.ok, true);
+  for (const rule of ['W_CSS_TARGET', 'W_NTH_USED', 'W_INEFFECTIVE_EXACT', 'W_NO_TEXT_ANCHOR']) {
+    assert.ok(rep2.warnings.some((d) => d.rule === rule), `missing ${rule}`);
+  }
+});
+
+test('validatePlanObject: anchor: none plan 正常；篡改 anchor 或加 text -> E_PLAN_NORMALIZED', () => {
+  const plan = compileYaml(ANCHOR_FREE);
+  const good = validatePlanObject(plan);
+  assert.equal(good.ok, true, formatReport(good));
+  assert.ok(good.warnings.some((d) => d.rule === 'W_NO_TEXT_ANCHOR'));
+
+  const noAnchor = structuredClone(plan);
+  delete noAnchor.steps[1].anchor;
+  noAnchor.checksum = planChecksum(noAnchor);
+  assert.ok(validatePlanObject(noAnchor).errors.some((d) => d.rule === 'E_PLAN_NORMALIZED'));
+
+  const badAnchor = structuredClone(plan);
+  badAnchor.steps[1].anchor = 'auto';
+  badAnchor.checksum = planChecksum(badAnchor);
+  assert.ok(validatePlanObject(badAnchor).errors.some((d) => d.rule === 'E_PLAN_NORMALIZED'));
+
+  const withText = structuredClone(plan);
+  withText.steps[1].text = '编造文字';
+  withText.checksum = planChecksum(withText);
+  assert.ok(validatePlanObject(withText).errors.some((d) => d.rule === 'E_PLAN_NORMALIZED'));
+});

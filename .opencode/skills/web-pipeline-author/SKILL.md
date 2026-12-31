@@ -46,7 +46,9 @@ Summarize `snapshot.elements` as a numbered list using:
 
 Echo **all** `warnings`, and prominently surface **all** `errors` (especially
 `E_AMBIGUOUS_TARGET` and `W_SKIPPED_NO_ANCHOR` / `NO_TEXT_ANCHOR` skips).
-Elements in `skipped` cannot be recorded as steps.
+Explain `W_NO_TEXT_ANCHOR` soft warnings (no visible text anchor; opt-in
+`anchor: none` with a unique non-text target). Elements in `skipped` cannot be
+recorded as steps.
 
 ## 2. Start the draft
 
@@ -90,7 +92,10 @@ When the `question` tool is unavailable, degrade to an explicit numbered text fo
 
 If the chosen element has `needsInput`, **first ask the user for that input**; append the step only
 after the input is provided. Before appending, ensure the `id` is unique and the `action` is in the
-whitelist (prefer `open` over the alias `goto`). Copy `text` verbatim from `suggestedTextAnchor` (§7).
+whitelist (prefer `open` over the alias `goto`). When `suggestedStep.anchor === 'none'`
+(the element has no visible text anchor but a unique stable `testid`/`css`/`id` target),
+append `anchor: 'none'` plus the stable `target` from `suggestedStep` and **NEVER
+fabricate `text`**. Otherwise copy `text` verbatim from `suggestedTextAnchor` (§7).
 After each append, run the mandatory §5 validation gate.
 
 ### Form 2 — danger confirmation (default safe A)
@@ -148,8 +153,13 @@ If the user selects an element with `requiresDisambiguation` or covered by an
 3. Set `ambiguity.resolved` in your reasoning only after the user explicitly
    chooses; only then construct the step with their chosen target.
 
-Silently accepting an auto-`nth` suggestion is **FORBIDDEN**. Never let a draft
-containing an unresolved ambiguity pass the validation gate.
+Silently accepting an auto-`nth` suggestion is **FORBIDDEN**. Anchor-free steps
+(`anchor: none`) are **still subject to the same ambiguity gate**: they need a
+unique `css`/`testid` target or an explicit `nth`, and runtime `count() > 1`
+still aborts with `AmbiguousTargetError` (exit code 11). Note that opencli may
+return `count: null` when `matches_n` is missing, so uniqueness is not guaranteed
+on that backend; verify the target on the live page. Never let a draft containing
+an unresolved ambiguity pass the validation gate.
 
 ## 5. Mandatory validation gate (cannot skip)
 
@@ -162,8 +172,10 @@ node .opencode/skills/web-pipeline-author/scripts/validate-pipeline.mjs <draft>
 On `ok: false`, show `rule`, `path`, `message`, and `hint` to the user, fix per
 the hint or re-snapshot, and re-run until `ok: true && errors.length === 0`.
 It is **FORBIDDEN** to bypass a failure by fabricating text, deleting text,
-loosening fields, or hand-editing `checksum`. Explain any remaining `warnings`
-to the user (soft warnings do not block saving).
+loosening fields, or hand-editing `checksum`. `W_NO_TEXT_ANCHOR` and
+`W_CSS_TARGET` are soft warnings (`exitCode: 0`) and do **not** fail this gate
+(`ok: true && errors.length === 0`); explain any remaining `warnings` to the
+user (soft warnings do not block saving).
 
 ## 6. Save and re-validate
 
@@ -176,11 +188,13 @@ after the final re-validation (this removes only the session metadata file).
 
 ## 7. Anti-drift rule
 
-`text` must be copied **verbatim** from `suggestedTextAnchor` (derived by
-`normalizeText`, identical to `PlaywrightDriver.readText`) — never translate,
-summarize, reorder, or invent it. If a later snapshot shows a changed anchor,
-stop and tell the user "displayed-text drift", ask them to confirm the new
-text, and never silently rewrite it.
+When a `text` anchor is present, it must be copied **verbatim** from
+`suggestedTextAnchor` (derived by `normalizeText`, identical to
+`PlaywrightDriver.readText`) — never translate, summarize, reorder, or invent
+it. For elements emitting `W_NO_TEXT_ANCHOR` there is no displayed-text anchor:
+use `anchor: none` with the stable `target` and **never fabricate `text`**. If a
+later snapshot shows a changed anchor, stop and tell the user "displayed-text
+drift", ask them to confirm the new text, and never silently rewrite it.
 
 ## 8. Optional trial run
 

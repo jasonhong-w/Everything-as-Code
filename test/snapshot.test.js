@@ -9,7 +9,7 @@ import {
   ALLOWED_SNAPSHOT_SCHEMES,
 } from '../src/snapshot.js';
 import { normalizeTarget } from '../src/locator.js';
-import { stableStringify } from '../src/compiler.js';
+import { stableStringify, compileYaml } from '../src/compiler.js';
 import { DriverError } from '../src/errors.js';
 import { main } from '../src/cli.js';
 
@@ -216,6 +216,58 @@ test('main(["snapshot", ...]) prints JSON and returns exit code 0/1', async () =
   const errOut = await captureOutput(() => main(['snapshot', 'javascript:alert(1)']));
   assert.match(errOut, /DriverError/);
   assert.equal(await main(['snapshot', 'javascript:alert(1)']), 1);
+});
+
+test('buildSnapshot: anchor-less interactive element with css/testId -> anchor: none suggestedStep', () => {
+  const snap = buildSnapshot([
+    raw({ tag: 'input', role: 'textbox', name: '', id: 'username', css: '#username' }),
+    raw({ tag: 'input', role: 'textbox', name: '', testId: 'list-0-name', id: 'other', css: '#other' }),
+  ]);
+  assert.equal(snap.elements.length, 2);
+  assert.deepEqual(snap.skipped, []);
+  assert.equal(snap.errors.length, 0);
+  assert.equal(snap.warnings.some((w) => w.code === 'W_SKIPPED_NO_ANCHOR'), false);
+  assert.equal(snap.warnings.filter((w) => w.code === 'W_NO_TEXT_ANCHOR').length, 2);
+  assert.deepEqual(snap.warnings[0], {
+    code: 'W_NO_TEXT_ANCHOR',
+    message: snap.warnings[0].message,
+    index: 0,
+  });
+
+  const [first, second] = snap.elements;
+  assert.equal(first.suggestedTextAnchor, '');
+  assert.equal(first.anchorFree, true);
+  assert.equal(first.suggestedAction, 'fill');
+  assert.equal(first.targetDescription, 'css=#username');
+  assert.deepEqual(first.suggestedStep, {
+    id: 'username', action: 'fill', target: { css: '#username' }, anchor: 'none',
+  });
+  assert.deepEqual(second.suggestedStep, {
+    id: 'other', action: 'fill', target: { testid: 'list-0-name' }, anchor: 'none',
+  });
+
+  const yaml = `version: 1\nname: 建议步骤\nsteps:\n  - { id: open_page, action: open, url: "file:///tmp/site.html" }\n  - ${JSON.stringify({ ...first.suggestedStep, value: 'powerapp' })}\n`;
+  const plan = compileYaml(yaml);
+  assert.equal(plan.steps[1].anchor, 'none');
+  assert.equal(plan.steps[1].text, undefined);
+});
+
+test('buildSnapshot: two anchor-less elements sharing a target require disambiguation', () => {
+  const a = raw({ tag: 'input', role: 'textbox', name: '', testId: 'dup', id: 'a1', css: '#a1' });
+  const b = raw({ tag: 'input', role: 'textbox', name: '', testId: 'dup', id: 'a2', css: '#a2' });
+  const snap = buildSnapshot([a, b]);
+  assert.equal(snap.elements.length, 2);
+  assert.equal(snap.errors.length, 1);
+  assert.equal(snap.errors[0].rule, 'E_AMBIGUOUS_TARGET');
+  assert.deepEqual(snap.errors[0].indices, [0, 1]);
+  for (const [i, e] of snap.elements.entries()) {
+    assert.equal(e.requiresDisambiguation, true);
+    assert.equal(e.suggestedStep, null);
+    assert.equal(e.suggestedTarget.nth, i);
+    assert.equal(e.suggestedTextAnchor, '');
+    assert.equal(e.anchorFree, true);
+  }
+  assert.equal(snap.warnings.some((w) => w.code === 'W_NO_TEXT_ANCHOR'), false);
 });
 
 test('collectInteractiveElements is a self-contained browser function', () => {

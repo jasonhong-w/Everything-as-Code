@@ -149,14 +149,14 @@ test('schema 常量、固定键序与旧 plan checksum 字节级兼容', () => {
   assert.deepEqual([...CAPTURE_TEXT_ACTIONS], ['capture_text']);
   assert.deepEqual([...MULTI_MATCH_ACTIONS], ['capture', 'capture_text']);
   assert.ok(VALUE_ACTIONS.includes('upload'));
-  assert.deepEqual(STEP_FIELDS_BY_ACTION.upload, ['target', 'text', 'value', 'file_css']);
+  assert.deepEqual(STEP_FIELDS_BY_ACTION.upload, ['target', 'text', 'anchor', 'value', 'file_css']);
   assert.deepEqual(STEP_FIELDS_BY_ACTION.capture_text, [
-    'target', 'text', 'save', 'take', 'output', 'content_css',
+    'target', 'text', 'anchor', 'save', 'take', 'output', 'content_css',
   ]);
   // 旧断言不回归
   assert.deepEqual(STEP_FIELDS_BY_ACTION.open, ['url']);
-  assert.deepEqual(STEP_FIELDS_BY_ACTION.select_custom, ['target', 'text', 'value', 'dropdown']);
-  assert.deepEqual(STEP_FIELDS_BY_ACTION.check_by_values, ['target', 'text', 'match', 'match_values']);
+  assert.deepEqual(STEP_FIELDS_BY_ACTION.select_custom, ['target', 'text', 'anchor', 'value', 'dropdown']);
+  assert.deepEqual(STEP_FIELDS_BY_ACTION.check_by_values, ['target', 'text', 'anchor', 'match', 'match_values']);
   for (const rule of ['E_WHEN_INVALID', 'E_STATIC_CSS_INVALID', 'W_EXECUTE_ONLY_STEP']) {
     assert.equal(typeof VALIDATE_RULES[rule], 'string');
     assert.ok(VALIDATE_RULES[rule].length > 0);

@@ -59,7 +59,7 @@ export class FakeDriver extends Driver {
     const counts = {};
     for (const step of plan.steps || []) {
       if (step.action === 'open') continue;
-      texts[step.id] = step.text;
+      if (step.text !== undefined) texts[step.id] = step.text;
       counts[step.id] = 1;
     }
     return new FakeDriver({ texts, counts, ...extra });

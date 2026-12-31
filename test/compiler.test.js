@@ -5,6 +5,7 @@ import {
   stableStringify,
   planChecksum,
   assertPlanIntegrity,
+  resolveStep,
 } from '../src/compiler.js';
 import { CompileError } from '../src/errors.js';
 
@@ -102,4 +103,68 @@ test('assertPlanIntegrity 检测篡改', () => {
   const tampered = structuredClone(plan);
   tampered.steps[1].value = 'hacked';
   assert.throws(() => assertPlanIntegrity(tampered), CompileError);
+});
+
+const ANCHOR_FREE = `
+version: 1
+name: 无文字锚点示例
+steps:
+  - { id: open_page, action: open, url: "file:///tmp/site.html" }
+  - { id: fill_item_name, action: fill, target: { css: 'input[name="list[0].name"]' }, anchor: none, value: "powerapp" }
+`;
+
+test('anchor: none 交互步编译通过，checksum 稳定；既有 text plan checksum 不变', () => {
+  const p1 = compileYaml(ANCHOR_FREE);
+  const p2 = compileYaml(ANCHOR_FREE);
+  assert.equal(p1.steps[1].anchor, 'none');
+  assert.equal('text' in p1.steps[1], false);
+  assert.deepEqual(p1.steps[1].target, { css: 'input[name="list[0].name"]' });
+  assert.equal(p1.checksum, p2.checksum);
+  assert.equal(assertPlanIntegrity(p1), true);
+
+  assert.equal(
+    compileYaml(VALID).checksum,
+    '81818955798b062a81ea7555b5f5196dbd356231be32b7dfb9209dad50282f8d',
+  );
+});
+
+test('anchor 与 text 互斥、open 禁止 anchor、非法值与同时缺失均报 CompileError', () => {
+  const both = ANCHOR_FREE.replace('anchor: none', 'anchor: none, text: "名字"');
+  assert.throws(() => compileYaml(both), CompileError);
+
+  const navAnchor = ANCHOR_FREE.replace(
+    'url: "file:///tmp/site.html"', 'url: "file:///tmp/site.html", anchor: none',
+  );
+  assert.throws(() => compileYaml(navAnchor), CompileError);
+
+  for (const val of ['null', '""', 'auto', 'true']) {
+    const bad = ANCHOR_FREE.replace('anchor: none', `anchor: ${val}`);
+    assert.throws(() => compileYaml(bad), CompileError, `anchor: ${val} 应被拒绝`);
+  }
+
+  const neither = ANCHOR_FREE.replace(', anchor: none', '');
+  assert.throws(() => compileYaml(neither), CompileError);
+
+  const interp = VALID.replace('text: "邮箱"', 'text: "${x}"');
+  assert.throws(() => compileYaml(interp), CompileError);
+});
+
+test('anchor: none + value 变量插值编译通过，resolveStep 保留 anchor', () => {
+  const yaml = `
+version: 1
+name: 变量插值
+params:
+  item:
+    type: string
+    required: true
+steps:
+  - { id: open_page, action: open, url: "file:///tmp/site.html" }
+  - { id: fill_item_name, action: fill, target: { css: 'input[name="list[0].name"]' }, anchor: none, value: "\${item}" }
+`;
+  const plan = compileYaml(yaml);
+  assert.equal(plan.steps[1].anchor, 'none');
+  const resolved = resolveStep(plan.steps[1], { item: 'powerapp' });
+  assert.equal(resolved.anchor, 'none');
+  assert.equal(resolved.value, 'powerapp');
+  assert.equal('text' in resolved, false);
 });

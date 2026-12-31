@@ -212,6 +212,35 @@ test('歧义元素仍产出 E_AMBIGUOUS_TARGET 且不可直接 perform', async (
   assert.equal(state.calls.some((c) => c.startsWith('click:')), false);
 });
 
+test('perform：anchor: none 步骤跳过文字检查，事件 textChecked:false', async () => {
+  const { state, deps } = makeHarness();
+  await runCommand('open', [START_URL], deps);
+  state.calls.length = 0;
+  const step = {
+    id: 'fill_item_name', action: 'fill',
+    target: { css: 'input[name="list[0].name"]' }, anchor: 'none', value: 'powerapp',
+  };
+  const out = await runCommand('perform', [JSON.stringify(step), '--confirm-danger'], deps);
+  assert.equal(out.step.anchor, 'none');
+  assert.equal(out.event.textChecked, false);
+  assert.equal(out.event.anchor, 'none');
+  assert.ok(state.calls.includes('fill:css:input[name="list[0].name"]:powerapp'));
+});
+
+test('perform：anchor: none 歧义目标仍被 E_AMBIGUOUS_TARGET 拒绝(11)', async () => {
+  const { state, deps } = makeHarness();
+  await runCommand('open', [START_URL], deps);
+  state.counts['css:#dup'] = 2;
+  const step = {
+    id: 'fill_dup', action: 'fill', target: { css: '#dup' }, anchor: 'none', value: 'x',
+  };
+  await assert.rejects(
+    () => runCommand('perform', [JSON.stringify(step), '--confirm-danger'], deps),
+    (err) => err.code === 11 && err.rule === 'E_AMBIGUOUS_TARGET',
+  );
+  assert.equal(state.calls.some((c) => c.startsWith('fill:')), false);
+});
+
 test('notify [caption] 脱敏 caption 并发送；close 删除 session 文件', async () => {
   const { state, deps } = makeHarness({ env: { PIPELINE_WEBHOOK_INCLUDE_CAPTION: '1' } });
   await runCommand('open', [START_URL], deps);

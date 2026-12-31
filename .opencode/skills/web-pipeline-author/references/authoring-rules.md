@@ -6,7 +6,7 @@ Concise rules for `web-pipeline-author`; full schema: `docs/pipeline-schema.md`.
 
 `open` (alias `goto`, prefer `open`), `click`, `fill`, `type`, `select`, `select_custom`,
 `check_by_values`, `check`, `uncheck`, `press`, `hover`, `capture`, `capture_text`, `upload`.
-Interactive steps require `id`, `action`, `target`, `text`; `open` requires `id`, `url` (`file:` / `http:` / `https:`).
+Interactive steps require `id`, `action`, `target`, plus either `text` or `anchor: 'none'` (mutually exclusive); `open` requires `id`, `url` (`file:` / `http:` / `https:`) and forbids `anchor`.
 `select` is native `<select>` only; `select_custom` covers antd **and TDesign** custom dropdowns via static
 `dropdown: { container_css, item_css }` (snapshot only recognizes antd — choose `select_custom` explicitly via
 Form 1「B 其他」for TDesign); `check_by_values` is not performable during authoring.
@@ -37,6 +37,13 @@ Use the first specific, stable dimension from the snapshot:
 All comparisons use `normalizeText` (trim + collapse whitespace). Copy
 `suggestedTextAnchor` verbatim — no translation or paraphrasing.
 
+When `suggestedStep.anchor === 'none'` (`W_NO_TEXT_ANCHOR`: no visible text
+anchor but a unique stable `testid`/`css`/`id` target), append `anchor: none`
+with the stable `target` and **never fabricate `text`**. The runtime skips
+`readText` / `TextMismatchError` (`textChecked: false`), but `count`/`nth`
+uniqueness is still enforced; note opencli may return `count: null` when
+`matches_n` is missing, so verify target uniqueness on the live page.
+
 ## Fail-closed criteria and common codes
 
 | Signal | Meaning | Fix |
@@ -50,7 +57,8 @@ All comparisons use `normalizeText` (trim + collapse whitespace). Copy
 | `E_WHEN_INVALID` / `E_STATIC_CSS_INVALID` | `when` not `always`/`execute_only`, or `file_css`/`content_css` empty / contains `${}` | Use a static enum value and static CSS (no interpolation) |
 | `E_DRY_RUN_INVALID` / `E_DRY_RUN_NO_OUTPUT` | `--dry-run` without any `execute_only` step, or without `capture_text` before the first `execute_only` step | Add `when: execute_only` to the submission step and a preceding `capture_text` step |
 | `E_CHECKSUM` / `E_PLAN_NORMALIZED` | Plan was tampered with or not normalized | Regenerate via `compileYaml`, never hand-edit `checksum` |
-| `W_SKIPPED_NO_ANCHOR` / `NO_TEXT_ANCHOR` | No visible text anchor exists for the element | Do not record this element; choose another locator or confirm with the user |
+| `W_SKIPPED_NO_ANCHOR` / `NO_TEXT_ANCHOR` | No visible text anchor and no stable non-text target (or non-interactive element) | Do not record this element; choose another locator or confirm with the user |
+| `W_NO_TEXT_ANCHOR` | Soft warning: step opts out via `anchor: none` (skips `readText`, `count`/`nth` uniqueness still enforced) | Keep `anchor: none` + a unique `css`/`testid` target (or explicit `nth`); never fabricate `text`. Does not fail the §5 gate |
 | `W_NTH_USED`, `W_CSS_TARGET`, `W_PRESS_TARGET_IGNORED`, `W_STEP_ID_STYLE`, `W_MULTIPLE_MATCH_PICK`, `W_CHECK_ALL_MATCHES`, `W_EXECUTE_ONLY_STEP` | Soft warnings (do not block save) | Explain to the user; prefer semantic locators and ASCII snake_case ids |
 
 Validation gate: `ok: true && errors.length === 0` after every append and before

@@ -6,7 +6,7 @@
  *   - backend=auto 时先 probe opencli；可用则 opencli 跑完全程，否则整体回退 playwright。
  *   - opencli 执行中出现“不可恢复后端错误”（bridge down / 命令不支持）时，整体重跑（from scratch）。
  *   - 两后端会话不共享，禁止单步混用；error.outcome='unknown' 不重放写操作。
- *   - 交互步：先文字锚点比对，再唯一性检查，最后执行动作。
+ *   - 交互步：先文字锚点比对（anchor:none 跳过文字检查，唯一性仍强制），再唯一性检查，最后执行动作。
  *   - AI 复核仅当最终后端为 playwright 时逐步执行。
  */
 
@@ -124,15 +124,17 @@ async function executeSteps(plan, driver, backend, ctx, events, emitHook) {
       event = { ...base, textChecked: false, aiReview: { ...NO_REVIEW_NAV } };
       events.push(event);
     } else {
-      // 1) 文字锚点精确比对
-      const actualRaw = await driver.readText(step.target, step);
-      const actual = normalizeText(actualRaw);
-      const expected = step.text;
-      if (actual !== expected) {
-        throw new TextMismatchError(
-          `文字锚点不匹配 (${step.id}): 期望 "${expected}"，实际 "${actual}"`,
-          { stepId: step.id, seq: step.seq, expected, actual, target: step.target },
-        );
+      // 1) 文字锚点精确比对（anchor:none 时跳过，但步骤 2 的唯一性检查仍强制）
+      if (step.anchor !== 'none') {
+        const actualRaw = await driver.readText(step.target, step);
+        const actual = normalizeText(actualRaw);
+        const expected = step.text;
+        if (actual !== expected) {
+          throw new TextMismatchError(
+            `文字锚点不匹配 (${step.id}): 期望 "${expected}"，实际 "${actual}"`,
+            { stepId: step.id, seq: step.seq, expected, actual, target: step.target },
+          );
+        }
       }
 
       // 2) 唯一性检查（capture / capture_text 允许命中多个元素）
@@ -146,7 +148,12 @@ async function executeSteps(plan, driver, backend, ctx, events, emitHook) {
       }
 
       // 3) 执行动作（先登记事件，便于 AI 复核失败时也能看到已执行到哪一步）
-      event = { ...base, textChecked: true, aiReview: null };
+      event = {
+        ...base,
+        textChecked: step.anchor !== 'none',
+        ...(step.anchor === 'none' ? { anchor: 'none' } : {}),
+        aiReview: null,
+      };
       events.push(event);
       if (step.action === 'capture') {
         const texts = await driver.capture(step.target);

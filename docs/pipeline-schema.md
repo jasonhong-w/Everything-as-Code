@@ -26,7 +26,7 @@ steps:
 ```
 
 Strict field allowlist: unknown top-level fields, unknown actions, unknown step fields, unknown target keys, missing required fields, duplicate ids, and non-specific locators
-all raise `CompileError` at **compile time** (exit code 2). Navigation steps forbid `text`/`target`; interactive steps must have both `target` and `text`.
+all raise `CompileError` at **compile time** (exit code 2). Navigation steps forbid `text`/`target`/`anchor`; interactive steps require `target` plus either `text` or `anchor: none` (mutually exclusive).
 
 ## Top-level fields
 
@@ -86,20 +86,20 @@ PIPELINE_PARAMS='{"ips":["10.0.0.1","10.0.0.2"]}' node src/cli.js run pipeline.y
 
 | action | Alias | Navigation / interactive | Required fields | Forbidden fields |
 | --- | --- | --- | --- | --- |
-| `open` | `goto` | navigation | `url` | `text`, `target`, `value`, `values`, `key` |
-| `click` | — | interactive | `target`, `text` | `url`, `value`, `values`, `key` |
-| `fill` | — | interactive | `target`, `text`, `value` | `url`, `values`, `key` |
-| `type` | — | interactive | `target`, `text`, `value` | same as above |
-| `select` | — | interactive | `target`, `text`, `value` or `values[]` | same as above |
-| `select_custom` | — | interactive | `target`, `text`, `value`; optional `dropdown` | `url`, `values`, `key`, `match`, `match_values` |
-| `check_by_values` | — | interactive | `target`, `text`, `match`, `match_values` | `url`, `value`, `values`, `key`, `dropdown` |
-| `check` | — | interactive | `target`, `text` | `url`, `value`, `values`, `key` |
-| `uncheck` | — | interactive | `target`, `text` | same as above |
-| `press` | — | interactive | `target`, `text`, `key` | `url`, `value`, `values` |
-| `hover` | — | interactive | `target`, `text` | `url`, `value`, `values`, `key` |
-| `capture` | — | interactive | `target`, `text`, `save`; optional `take` | `url`, `value`, `values`, `key` |
-| `upload` | — | interactive | `target`, `text`, `value`; required `file_css` | `url`, `values`, `key`, `save`, `take` |
-| `capture_text` | — | interactive | `target`, `text`, `save`; optional `output`, `take`, `content_css` | `url`, `value`, `values`, `key` |
+| `open` | `goto` | navigation | `url` | `text`, `target`, `anchor`, `value`, `values`, `key` |
+| `click` | — | interactive | `target` + (`text` OR `anchor: none`) | `url`, `value`, `values`, `key` |
+| `fill` | — | interactive | `target` + (`text` OR `anchor: none`), `value` | `url`, `values`, `key` |
+| `type` | — | interactive | `target` + (`text` OR `anchor: none`), `value` | same as above |
+| `select` | — | interactive | `target` + (`text` OR `anchor: none`), `value` or `values[]` | same as above |
+| `select_custom` | — | interactive | `target` + (`text` OR `anchor: none`), `value`; optional `dropdown` | `url`, `values`, `key`, `match`, `match_values` |
+| `check_by_values` | — | interactive | `target` + (`text` OR `anchor: none`), `match`, `match_values` | `url`, `value`, `values`, `key`, `dropdown` |
+| `check` | — | interactive | `target` + (`text` OR `anchor: none`) | `url`, `value`, `values`, `key` |
+| `uncheck` | — | interactive | `target` + (`text` OR `anchor: none`) | same as above |
+| `press` | — | interactive | `target` + (`text` OR `anchor: none`), `key` | `url`, `value`, `values` |
+| `hover` | — | interactive | `target` + (`text` OR `anchor: none`) | `url`, `value`, `values`, `key` |
+| `capture` | — | interactive | `target` + (`text` OR `anchor: none`), `save`; optional `take` | `url`, `value`, `values`, `key` |
+| `upload` | — | interactive | `target` + (`text` OR `anchor: none`), `value`; required `file_css` | `url`, `values`, `key`, `save`, `take` |
+| `capture_text` | — | interactive | `target` + (`text` OR `anchor: none`), `save`; optional `output`, `take`, `content_css` | `url`, `value`, `values`, `key` |
 
 **公共步字段 `when`**（与 `id`/`action` 同级，不写入 `STEP_FIELDS_BY_ACTION`）：取值 `always`（默认，省略不写入 plan）或
 `execute_only`（仅 `execute` 模式执行，`--dry-run` 时跳过）。`when` 必须静态、禁 `${}`；非法值报
@@ -107,6 +107,8 @@ PIPELINE_PARAMS='{"ips":["10.0.0.1","10.0.0.2"]}' node src/cli.js run pipeline.y
 
 字段白名单由 `STEP_FIELDS_BY_ACTION` 统一定义（错配字段编译期报 `CompileError(2)`）。
 Drag actions are not supported for now. At compile time `text` is normalized with `normalizeText` (trim + collapse consecutive whitespace) and baked into the plan.
+
+Optional `anchor` on interactive steps: the string literal `'none'` only, mutually exclusive with `text`, and forbidden on `open`/`goto`. It opts out of the displayed-text anchor for controls with no visible label/placeholder/innerText (e.g. `<input name="list[0].name">`); `text` and `anchor` cannot both be present, and one of them is required for every interactive step. `anchor` is a literal and is never interpolated.
 
 ### `select_custom`：antd 自定义下拉点选
 
@@ -175,7 +177,7 @@ Reads the visible text of **all** elements matching `target`, extracts IPv4 addr
 | `save` | yes | variable name matching `^[A-Za-z_][A-Za-z0-9_]*$`; define before use |
 | `take` | no | positive integer, keep only the first N IPs |
 
-`capture` performs the same text-anchor check and AI review as other interactive steps, but allows `count(target) > 1` (no `AmbiguousTargetError`); if no IPv4 address is captured, it throws `DriverError`.
+`capture` performs the same text-anchor check (unless `anchor: none`) and AI review as other interactive steps, but allows `count(target) > 1` (no `AmbiguousTargetError`); if no IPv4 address is captured, it throws `DriverError`.
 
 ### `upload`：文件上传
 
@@ -211,7 +213,7 @@ playwright 通过 `locator.setInputFiles(String(step.value))` 上传；locator �
 | `take` | 否 | 正整数（仅用于归一化校验，语义保留供扩展） |
 
 `count(content_css)` 为 0 → `DriverError(1)`，>1 → `AmbiguousTargetError(11)`；
-`target` 与 `text` 仍走精确文字锚点比对，并允许 `count(target) > 1`（不报 11）。
+`target` 与 `text` 仍走精确文字锚点比对（除非使用 `anchor: none`），并允许 `count(target) > 1`（不报 11）。
 返回正文经 `redactSensitiveText` 脱敏（凭据脱敏、保留换行、超长截断，默认 65536 字符），
 `event` 只记录 `outputKey`。`capture_text.save` / `output` 不得与 `params` 重名，两个 capture 类步骤也不得重复 `save`。
 
@@ -295,6 +297,23 @@ The same target drives both backends:
 
 At runtime, the result of `readText(target)` is normalized with `normalizeText` and **compared exactly** against `step.text`; a mismatch → `TextMismatchError`.
 Uniqueness is ensured by `count(target)`: opencli uses the envelope's `matches_n`, playwright uses `locator.count()`.
+
+### Opting out with `anchor: none`
+
+An interactive step may explicitly opt out of the displayed-text anchor with `anchor: none` (and **no** `text`) when the element has no visible label/placeholder/innerText but is uniquely located by a non-text dimension such as `testid` or `css`:
+
+```yaml
+- id: fill_item_name
+  action: fill
+  target: { css: 'input[name="list[0].name"]' }
+  anchor: none
+  value: "powerapp"
+```
+
+- `readText(target)` and `TextMismatchError` are skipped; execution events record `textChecked: false` and `anchor: 'none'`.
+- Uniqueness is **still enforced** by `count(target)` (`> 1` without `nth` → `AmbiguousTargetError`, exit code 11), so the target must be unique or use an explicit `nth`.
+- `validate` / `validate-pipeline.mjs` emits a soft warning `W_NO_TEXT_ANCHOR` (exit code 0) so the opt-out remains auditable; `ok` stays `true` when there are no errors.
+- Known opencli limitation: when the `matches_n` field is absent, `count()` may return `null`; in that case the runtime uniqueness check is skipped and uniqueness is not guaranteed for `anchor: none` steps. Verify the target on the live page.
 
 ## plan JSON structure
 

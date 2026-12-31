@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compileYaml } from '../src/compiler.js';
+import { compileYaml, planChecksum } from '../src/compiler.js';
 import { runPipeline } from '../src/engine.js';
 import { FakeDriver } from '../src/drivers/fake.js';
 
@@ -190,4 +190,70 @@ test('outcome=unknown 的后端错误绝不触发整体重放', async () => {
   assert.equal(r.fallback, null);
   assert.equal(pwCreated, false);
   assert.equal(r.error.outcome, 'unknown');
+});
+
+function makeAnchorFreePlan() {
+  return compileYaml(`
+version: 1
+name: 锚点豁免引擎测试
+config:
+  backend: playwright
+  ai_review: off
+steps:
+  - { id: open_page, action: open, url: "file:///tmp/site.html" }
+  - { id: fill_item_name, action: fill, target: { css: 'input[name="list[0].name"]' }, anchor: none, value: "powerapp" }
+`);
+}
+
+test('anchor: none 跳过 readText，事件 textChecked:false，唯一性仍检查', async () => {
+  const plan = makeAnchorFreePlan();
+  const actionLog = [];
+  const driver = FakeDriver.fromPlan(plan, { actionLog });
+  assert.equal('fill_item_name' in driver.texts, false);
+  let readTextCalls = 0;
+  driver.readText = async () => { readTextCalls += 1; return '不该读取'; };
+
+  const r = await runPipeline(plan, {
+    backend: 'playwright',
+    drivers: { playwright: driver },
+    aiReviewConfig: { mode: 'off' },
+    logger: silent,
+  });
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  assert.equal(readTextCalls, 0);
+  assert.equal(r.events[1].textChecked, false);
+  assert.equal(r.events[1].anchor, 'none');
+  assert.equal('text' in r.events[1], false);
+  assert.ok(actionLog.some((a) => a.action === 'fill' && a.stepId === 'fill_item_name'
+    && a.value === 'powerapp'));
+});
+
+test('anchor: none + count>1 -> AmbiguousTargetError(11) 且不执行动作；nth=0 放行', async () => {
+  const plan = makeAnchorFreePlan();
+  const actionLog = [];
+  const driver = FakeDriver.fromPlan(plan, { actionLog, counts: { fill_item_name: 2 } });
+  const r = await runPipeline(plan, {
+    backend: 'playwright',
+    drivers: { playwright: driver },
+    aiReviewConfig: { mode: 'off' },
+    logger: silent,
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 11);
+  assert.equal(r.error.count, 2);
+  assert.equal(actionLog.some((a) => a.action === 'fill'), false);
+
+  const nthPlan = structuredClone(plan);
+  nthPlan.steps[1].target.nth = 0;
+  nthPlan.checksum = planChecksum(nthPlan);
+  const actionLog2 = [];
+  const driver2 = FakeDriver.fromPlan(nthPlan, { actionLog: actionLog2, counts: { fill_item_name: 2 } });
+  const r2 = await runPipeline(nthPlan, {
+    backend: 'playwright',
+    drivers: { playwright: driver2 },
+    aiReviewConfig: { mode: 'off' },
+    logger: silent,
+  });
+  assert.equal(r2.ok, true, JSON.stringify(r2.error));
+  assert.ok(actionLog2.some((a) => a.action === 'fill' && a.stepId === 'fill_item_name'));
 });

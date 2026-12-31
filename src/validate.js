@@ -53,6 +53,7 @@ export const VALIDATE_RULES = Object.freeze({
   W_CHECK_ALL_MATCHES: 'check_by_values uses pick=all and may check multiple rows per value',
   W_STEP_ID_STYLE: 'Step id does not follow ASCII snake_case',
   W_NO_INTERACTIVE_STEPS: 'Pipeline contains only navigation steps',
+  W_NO_TEXT_ANCHOR: 'Step opts out of displayed-text anchor via anchor: none; uniqueness relies on target/count',
 });
 
 const TARGET_STRING_KEYS = Object.freeze(
@@ -478,32 +479,46 @@ function lintPlan(plan, { kind = 'yaml', checkIntegrity = false } = {}) {
       }
     }
 
-    // Exact mirror of PlaywrightDriver.readText(target).
-    let expectedAnchor = null;
-    if (target.label !== undefined) expectedAnchor = normalizeText(target.label);
-    else if (target.placeholder !== undefined) expectedAnchor = normalizeText(target.placeholder);
-    if (expectedAnchor !== null && step.text !== expectedAnchor) {
-      errors.push(diagnostic('E_TEXT_ANCHOR_CONFLICT', {
-        message: `显示文字锚点冲突: text="${step.text}"，readText 将读到 "${expectedAnchor}"`,
-        path: `${stepPath}.text`,
-        stepId: step.id,
-        seq,
-        field: 'text',
-        hint: `将 text 改为 "${expectedAnchor}"（必须与页面显示文字一致，不得伪造）`,
-      }));
-    } else if (expectedAnchor === null && target.role && target.name !== undefined
-      && normalizeText(target.name) !== step.text) {
-      warnings.push(diagnostic('W_ROLE_NAME_TEXT_DIFFERS', {
+    if (step.anchor === 'none') {
+      warnings.push(diagnostic('W_NO_TEXT_ANCHOR', {
         severity: 'warning',
         code: EXIT_CODES.OK,
         exitCode: EXIT_CODES.OK,
-        message: `role+name="${target.name}" 与 text="${step.text}" 不同，readText 读取的是 innerText`,
-        path: `${stepPath}.text`,
+        message: '步骤显式跳过显示文字锚点检查（anchor: none）',
+        path: `${stepPath}.anchor`,
         stepId: step.id,
         seq,
-        field: 'text',
-        hint: '确认页面 innerText 与 text 一致',
+        field: 'anchor',
+        hint: '运行时跳过 readText/TextMismatchError；唯一性仍由 count/nth 强制保证（若 count 不可用需自行核验 target 唯一）',
       }));
+    } else {
+      // Exact mirror of PlaywrightDriver.readText(target).
+      let expectedAnchor = null;
+      if (target.label !== undefined) expectedAnchor = normalizeText(target.label);
+      else if (target.placeholder !== undefined) expectedAnchor = normalizeText(target.placeholder);
+      if (expectedAnchor !== null && step.text !== expectedAnchor) {
+        errors.push(diagnostic('E_TEXT_ANCHOR_CONFLICT', {
+          message: `显示文字锚点冲突: text="${step.text}"，readText 将读到 "${expectedAnchor}"`,
+          path: `${stepPath}.text`,
+          stepId: step.id,
+          seq,
+          field: 'text',
+          hint: `将 text 改为 "${expectedAnchor}"（必须与页面显示文字一致，不得伪造）`,
+        }));
+      } else if (expectedAnchor === null && target.role && target.name !== undefined
+        && normalizeText(target.name) !== step.text) {
+        warnings.push(diagnostic('W_ROLE_NAME_TEXT_DIFFERS', {
+          severity: 'warning',
+          code: EXIT_CODES.OK,
+          exitCode: EXIT_CODES.OK,
+          message: `role+name="${target.name}" 与 text="${step.text}" 不同，readText 读取的是 innerText`,
+          path: `${stepPath}.text`,
+          stepId: step.id,
+          seq,
+          field: 'text',
+          hint: '确认页面 innerText 与 text 一致',
+        }));
+      }
     }
 
     if (target.nth !== undefined) {

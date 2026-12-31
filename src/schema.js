@@ -12,8 +12,10 @@ export const PARAM_TYPES = Object.freeze(['string', 'array']);
 export const PARAM_DECL_KEYS = Object.freeze(['type', 'required', 'default', 'description']);
 export const STEP_KEYS = Object.freeze([
   'id', 'action', 'url', 'target', 'text', 'value', 'values', 'key', 'save', 'take',
-  'match', 'match_values', 'dropdown', 'when', 'file_css', 'content_css', 'output',
+  'match', 'match_values', 'dropdown', 'when', 'file_css', 'content_css', 'output', 'anchor',
 ]);
+/** Displayed-text anchor opt-out modes (only none); target/count uniqueness still applies. */
+export const ANCHOR_MODES = Object.freeze(['none']);
 
 export const ACTIONS = Object.freeze([
   'open', 'goto', 'click', 'fill', 'type', 'select', 'select_custom', 'check_by_values',
@@ -51,19 +53,19 @@ export const DEFAULT_ANTD_DROPDOWN = Object.freeze({
 /** 每个动作允许的 step 字段白名单（不含公共的 id/action）。 */
 export const STEP_FIELDS_BY_ACTION = Object.freeze({
   open: Object.freeze(['url']),
-  click: Object.freeze(['target', 'text']),
-  hover: Object.freeze(['target', 'text']),
-  check: Object.freeze(['target', 'text']),
-  uncheck: Object.freeze(['target', 'text']),
-  fill: Object.freeze(['target', 'text', 'value']),
-  type: Object.freeze(['target', 'text', 'value']),
-  select_custom: Object.freeze(['target', 'text', 'value', 'dropdown']),
-  select: Object.freeze(['target', 'text', 'value', 'values']),
-  press: Object.freeze(['target', 'text', 'key']),
-  capture: Object.freeze(['target', 'text', 'save', 'take']),
-  check_by_values: Object.freeze(['target', 'text', 'match', 'match_values']),
-  upload: Object.freeze(['target', 'text', 'value', 'file_css']),
-  capture_text: Object.freeze(['target', 'text', 'save', 'take', 'output', 'content_css']),
+  click: Object.freeze(['target', 'text', 'anchor']),
+  hover: Object.freeze(['target', 'text', 'anchor']),
+  check: Object.freeze(['target', 'text', 'anchor']),
+  uncheck: Object.freeze(['target', 'text', 'anchor']),
+  fill: Object.freeze(['target', 'text', 'anchor', 'value']),
+  type: Object.freeze(['target', 'text', 'anchor', 'value']),
+  select_custom: Object.freeze(['target', 'text', 'anchor', 'value', 'dropdown']),
+  select: Object.freeze(['target', 'text', 'anchor', 'value', 'values']),
+  press: Object.freeze(['target', 'text', 'anchor', 'key']),
+  capture: Object.freeze(['target', 'text', 'anchor', 'save', 'take']),
+  check_by_values: Object.freeze(['target', 'text', 'anchor', 'match', 'match_values']),
+  upload: Object.freeze(['target', 'text', 'anchor', 'value', 'file_css']),
+  capture_text: Object.freeze(['target', 'text', 'anchor', 'save', 'take', 'output', 'content_css']),
 });
 
 export const BACKENDS = Object.freeze(['auto', 'opencli', 'playwright']);

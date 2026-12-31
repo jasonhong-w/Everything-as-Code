@@ -84,14 +84,14 @@ test('schema 常量与固定键序白名单', () => {
   assert.ok(ACTIONS.includes('select_custom'));
   assert.ok(ACTIONS.includes('check_by_values'));
   assert.ok(VALUE_ACTIONS.includes('select_custom'));
-  for (const key of ['match', 'match_values', 'dropdown']) assert.ok(STEP_KEYS.includes(key));
+  for (const key of ['match', 'match_values', 'dropdown', 'anchor']) assert.ok(STEP_KEYS.includes(key));
   assert.deepEqual(Object.keys(DEFAULT_ANTD_DROPDOWN), [...DROPDOWN_KEYS]);
   assert.deepEqual(MATCH_KEYS, [
     'row', 'value_header', 'header_css', 'checkbox_css', 'pick', 'contains', 'value_pattern',
   ]);
   assert.deepEqual(STEP_FIELDS_BY_ACTION.open, ['url']);
-  assert.deepEqual(STEP_FIELDS_BY_ACTION.select_custom, ['target', 'text', 'value', 'dropdown']);
-  assert.deepEqual(STEP_FIELDS_BY_ACTION.check_by_values, ['target', 'text', 'match', 'match_values']);
+  assert.deepEqual(STEP_FIELDS_BY_ACTION.select_custom, ['target', 'text', 'anchor', 'value', 'dropdown']);
+  assert.deepEqual(STEP_FIELDS_BY_ACTION.check_by_values, ['target', 'text', 'anchor', 'match', 'match_values']);
 });
 
 test('STEP_FIELDS_BY_ACTION 拒绝错配字段（编译期 CompileError 2）', () => {

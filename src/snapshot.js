@@ -229,6 +229,15 @@ function baseTargetFor(el, label, placeholder) {
   return null;
 }
 
+/** When no displayed-text anchor exists, derive a stable non-text target for interactive elements only. */
+function anchorFreeTargetFor(el) {
+  if (suggestedActionFor(el) === null) return null;
+  if (el.testId) return { testid: el.testId };
+  if (el.css) return { css: el.css };
+  if (el.id) return { css: `#${el.id}` };
+  return null;
+}
+
 /** Pure, deterministic snapshot builder (offline-testable). */
 export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) {
   const elements = [];
@@ -252,17 +261,23 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
         ? normalizeText(label)
         : (placeholder ? normalizeText(placeholder) : innerText));
 
+    let anchorFree = false;
+    let base;
     if (!suggestedTextAnchor) {
-      skipped.push({ index, tag: el.tag || '', reason: 'NO_TEXT_ANCHOR' });
-      warnings.push({
-        code: 'W_SKIPPED_NO_ANCHOR',
-        message: `element #${index} skipped: no text anchor visible to PlaywrightDriver.readText`,
-        index,
-      });
-      return;
+      base = anchorFreeTargetFor(el);
+      if (!base) {
+        skipped.push({ index, tag: el.tag || '', reason: 'NO_TEXT_ANCHOR' });
+        warnings.push({
+          code: 'W_SKIPPED_NO_ANCHOR',
+          message: `element #${index} skipped: no text anchor visible to PlaywrightDriver.readText`,
+          index,
+        });
+        return;
+      }
+      anchorFree = true;
+    } else {
+      base = baseTargetFor(el, label, placeholder);
     }
-
-    const base = baseTargetFor(el, label, placeholder);
     if (!base) {
       skipped.push({ index, tag: el.tag || '', reason: 'NO_TARGET' });
       warnings.push({
@@ -287,7 +302,9 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
 
     const key = stableStringify(normalized);
     if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push({ index, el, label, placeholder, innerText, suggestedTextAnchor, base: normalized });
+    buckets.get(key).push({
+      index, el, label, placeholder, innerText, suggestedTextAnchor, anchorFree, base: normalized,
+    });
   });
 
   // Stable ordering by original index across all buckets.
@@ -329,7 +346,7 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
 
   for (const item of prepared) {
     const {
-      index, el, label, placeholder, innerText, suggestedTextAnchor,
+      index, el, label, placeholder, innerText, suggestedTextAnchor, anchorFree,
       suggestedTarget, ambiguity, requiresDisambiguation,
     } = item;
     const suggestedAction = suggestedActionFor(el);
@@ -344,10 +361,19 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
         id: suggestedStepId,
         action: suggestedAction,
         target: suggestedTarget,
-        text: suggestedTextAnchor,
+        ...(anchorFree
+          ? { anchor: 'none' }
+          : { text: suggestedTextAnchor }),
         ...(suggestedAction === 'select_custom' ? { value: '' } : {}),
       }
       : null;
+    if (suggestedStep?.anchor === 'none') {
+      warnings.push({
+        code: 'W_NO_TEXT_ANCHOR',
+        message: `element #${index} has no displayed-text anchor; use anchor: none with a unique target`,
+        index,
+      });
+    }
 
     elements.push({
       index,
@@ -373,6 +399,7 @@ export function buildSnapshot(rawElements, { url = null, pageTitle = '' } = {}) 
       ambiguity,
       requiresDisambiguation,
       suggestedStep,
+      anchorFree,
       needsInput,
     });
   }

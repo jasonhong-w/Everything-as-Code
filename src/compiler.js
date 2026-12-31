@@ -16,6 +16,7 @@ import {
   TOP_KEYS,
   CONFIG_KEYS,
   STEP_KEYS,
+  ANCHOR_MODES,
   ACTIONS,
   ACTION_ALIASES,
   NAV_ACTIONS,
@@ -533,6 +534,7 @@ function normalizeStep(raw, seq, seenIds) {
     if ('target' in raw) fail(`导航步 ${id} 禁止 target`, { stepId: id, seq });
     if ('value' in raw || 'values' in raw || 'key' in raw) fail(`导航步 ${id} 禁止 value/values/key`, { stepId: id, seq });
     if ('save' in raw || 'take' in raw) fail(`导航步 ${id} 禁止 save/take`, { stepId: id, seq });
+    if ('anchor' in raw) fail(`导航步 ${id} 禁止 anchor`, { stepId: id, seq, field: 'anchor' });
     if (typeof raw.url !== 'string' || !raw.url) fail(`导航步 ${id} 缺少 url`, { stepId: id, seq });
     assertStepFields(raw, action, id, seq);
     return { seq, id, action, url: raw.url, ...(when !== undefined ? { when } : {}) };
@@ -540,15 +542,26 @@ function normalizeStep(raw, seq, seenIds) {
 
   // 交互步（含 capture）
   if (!('target' in raw)) fail(`交互步 ${id} 缺少 target`, { stepId: id, seq });
-  if (!('text' in raw)) fail(`交互步 ${id} 缺少显示文字锚点 text`, { stepId: id, seq });
   if ('url' in raw) fail(`交互步 ${id} 禁止 url`, { stepId: id, seq });
 
-  if (typeof raw.text !== 'string' || !normalizeText(raw.text)) {
-    fail(`交互步 ${id} 的 text 必须是非空字符串`, { stepId: id, seq });
-  }
-  // text 是显示文字锚点，绝不做变量插值，防止锚点漂移。
-  if (raw.text.includes('${')) {
-    fail(`交互步 ${id} 的 text 不允许变量插值: text 是显示文字锚点`, { stepId: id, seq, field: 'text' });
+  const anchorNone = 'anchor' in raw;
+  if (anchorNone) {
+    if (!ANCHOR_MODES.includes(raw.anchor)) {
+      fail(`交互步 ${id} 的 anchor 非法: ${raw.anchor}（仅允许 ${ANCHOR_MODES.join('/')}）`,
+        { stepId: id, seq, field: 'anchor' });
+    }
+    if ('text' in raw) {
+      fail(`交互步 ${id} 使用 anchor: none 时禁止 text`, { stepId: id, seq, field: 'anchor' });
+    }
+  } else {
+    if (!('text' in raw)) fail(`交互步 ${id} 缺少显示文字锚点 text 或 anchor: none`, { stepId: id, seq });
+    if (typeof raw.text !== 'string' || !normalizeText(raw.text)) {
+      fail(`交互步 ${id} 的 text 必须是非空字符串`, { stepId: id, seq });
+    }
+    // text 是显示文字锚点，绝不做变量插值，防止锚点漂移。
+    if (raw.text.includes('${')) {
+      fail(`交互步 ${id} 的 text 不允许变量插值: text 是显示文字锚点`, { stepId: id, seq, field: 'text' });
+    }
   }
   let target;
   try {
@@ -570,7 +583,7 @@ function normalizeStep(raw, seq, seenIds) {
     id,
     action,
     target,
-    text: normalizeText(raw.text),
+    ...(anchorNone ? { anchor: 'none' } : { text: normalizeText(raw.text) }),
     ...(when !== undefined ? { when } : {}),
   };
 

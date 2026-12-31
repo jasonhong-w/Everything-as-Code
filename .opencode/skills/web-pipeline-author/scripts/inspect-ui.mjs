@@ -21,6 +21,10 @@ if (!url) {
     if (count || ambiguousErrors.length) {
       console.error(`E_AMBIGUOUS_TARGET: ${count} element(s) require explicit disambiguation`);
     }
+    const anchorFree = (snapshot.elements || []).filter((e) => e.suggestedStep?.anchor === 'none').length;
+    if (anchorFree) {
+      console.error(`W_NO_TEXT_ANCHOR: ${anchorFree} element(s) have no displayed-text anchor (anchor: none)`);
+    }
   } catch (err) {
     console.error(`[${err?.name || 'Error'}/${err?.code ?? 1}] ${err?.message ?? err}`);
     if (err?.details?.hint) console.error(`Hint: ${err.details.hint}`);
